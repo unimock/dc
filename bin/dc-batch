@@ -63,15 +63,40 @@ fi
 
 send_emails=0
 ############################################################
+# trace: one JSON line per step and per run in <log-dir>/<batch>/trace.jsonl
+# (only names, times, return codes; no commands, no output), new on each start
+############################################################
+TRACE=${MDE_DC_LOG_DIR}/$JOB_NAME/trace.jsonl
+json_str() { # $1 -> JSON string
+  local s=$1
+  s=${s//\\/\\\\} ; s=${s//\"/\\\"} ; s=${s//$'\t'/\\t} ; s=${s//$'\n'/\\n} ; s=${s//$'\r'/\\r}
+  s=$(printf '%s' "$s" | tr -d '\000-\037')
+  printf '"%s"' "$s"
+}
+rc_result() { # rc -> OK|UPDATES|WARNING|ERROR
+  case "$1" in 0) echo OK ;; 254) echo UPDATES ;; 255) echo WARNING ;; *) echo ERROR ;; esac
+}
+iso() { date --date @$1 +%Y-%m-%dT%H:%M:%S%:z ; }
+# trace_step <type> <name> <timeout> <step> <t_start> <t_end> <rc>
+trace_step() {
+  printf '{"run":%s,"batch":%s,"mode":%s,"host":%s,"cluster":%s,"step":%s,"type":%s,"name":%s,"timeout":%s,"start":"%s","end":"%s","duration_s":%s,"rc":%s,"result":"%s"}\n' \
+    "$(json_str "$RUN_ID")" "$(json_str "$JOB_NAME")" "$(json_str "$CMD")" "$(json_str "$(hostname)")" "$(json_str "$cluster_name")" \
+    "$4" "$(json_str "$1")" "$2" "$3" "$(iso $5)" "$(iso $6)" "$(( $6 - $5 ))" "$7" "$(rc_result $7)" >> "$TRACE"
+}
+############################################################
 # run / debug
 ############################################################
 if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
   cluster_name=$(   dc-yq '.config.cluster.name'   )
   rm -rf    ${MDE_DC_LOG_DIR}/$JOB_NAME
   mkdir -p  ${MDE_DC_LOG_DIR}/$JOB_NAME
+  batch_start=$(date +%s)
+  RUN_ID="${JOB_NAME}-$(date --date @$batch_start +%Y%m%dT%H%M%S)-$$"
+  step=0
   echo '```'
   while read line ; do
     ifs=$IFS ; IFS=":" ; A=($line) ; IFS=$ifs
+    step=$(( step + 1 ))
     echo "execute: <${A[0]}> <${A[1]}> <${A[2]}> <${A[3]}>"
     if [ "${A[0]}" = "mail" ] ; then
       send_emails=1
@@ -79,9 +104,11 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
        echo ""               >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
        echo "### ${A[1]} :"  >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
        echo ""               >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
+       t0=$(date +%s)
        bash -c "${A[1]}"     >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1 </dev/null
        rc=$?
        echo "return-code of cmd =$rc" >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
+       trace_step cmd null null $step $t0 $(date +%s) $rc
     elif [ "${A[0]}" = "job" -o "${A[0]}" = "JOB" ] ; then
        if [ "${A[0]}" = "JOB" ] ; then
          echo ""               >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
@@ -97,10 +124,11 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
        fi
        JOB_LOG=${MDE_DC_LOG_DIR}/$JOB_NAME/$job_name.log
        sf_start
+       t0=$(date +%s)
        _cmd=${A[3]%%#*}
        if [ "$CMD" = "debug" ] ; then
          timeout ${A[2]} $_cmd              2>&1 </dev/null | tee $JOB_LOG
-         ret=$?
+         ret=${PIPESTATUS[0]}
        else
          if [ "${A[0]}" = "JOB" ] ; then
            timeout ${A[2]} $_cmd  </dev/null  2>&1 | tee $JOB_LOG  >>  ${MDE_DC_LOG_DIR}/$JOB_NAME/body
@@ -113,13 +141,13 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
        if [ "$ret" != "0" ] ; then
          if [ "$ret" = "124" ] ; then
             echo "    error timeout !!!!!!!!!!!!!!!!!!!!!"  >$JOB_LOG  2>&1
-	          sf_set_error $ret                          2>&1 | tee -a $JOB_LOG
+	          sf_set_error $ret
 	       fi
 	       if [ "$CMD" = "debug" ] ; then
            if [ "$ret" = "255" ] ; then
-             sf_set_warning                             2>&1 | tee -a $JOB_LOG
+             sf_set_warning
            else
-             sf_set_error $ret                          2>&1 | tee -a $JOB_LOG
+             sf_set_error $ret
            fi 
 	        else
             if [ "$ret" = "255" ] ; then
@@ -134,6 +162,7 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
         else
           sf_end                              >>$JOB_LOG  2>&1
         fi
+        trace_step "${A[0]}" "$(json_str "$job_name")" "$(json_str "$(echo ${A[2]} | xargs)")" $step $t0 $(date +%s) $ret
       fi
     done < <(grep -v '^\s*$\|^\s*\#' ${MDE_DC_BATCH_DIR}/$JOB_NAME.list)
     echo '```'
@@ -141,7 +170,7 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
   # create report
   #
   FI=${MDE_DC_LOG_DIR}/$JOB_NAME/report
-  list=$(ls -tr ${MDE_DC_LOG_DIR}/$JOB_NAME | grep -v body | grep -v report)
+  list=$(ls -tr ${MDE_DC_LOG_DIR}/$JOB_NAME | grep -v body | grep -v report | grep -vx trace.jsonl)
   errors=0
   warnings=0
   updates=0
@@ -211,6 +240,10 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
   else
     rc=1
   fi
+  batch_end=$(date +%s)
+  printf '{"run":%s,"batch":%s,"mode":%s,"host":%s,"cluster":%s,"type":"batch","start":"%s","end":"%s","duration_s":%s,"rc":%s,"result":"%s","jobs":%s,"errors":%s,"warnings":%s,"updates":%s}\n' \
+    "$(json_str "$RUN_ID")" "$(json_str "$JOB_NAME")" "$(json_str "$CMD")" "$(json_str "$(hostname)")" "$(json_str "$cluster_name")" \
+    "$(iso $batch_start)" "$(iso $batch_end)" "$(( batch_end - batch_start ))" "$rc" "$(rc_result $rc)" "$checks" "$errors" "$warnings" "$updates" >> "$TRACE"
 
   if [ "$send_emails" = "1" ] ; then
     mail_sender=$(    dc-yq '.config.mail.sender'    )

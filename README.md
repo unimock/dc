@@ -167,7 +167,7 @@ dc app web delete --down --volumes real
 ~/dc/config/                 # cluster.yml, mail.yml (batch report mail), backup.yml (dc backup), crontab
 ~/dc/config/crontab          # cluster cron jobs, symlinked as /etc/cron.d/dc-crontab
 ~/dc/batch/<name>.list       # batch job definitions (run by cron via dc batch)
-~/dc/logs/<name>/            # per-batch job logs + report of the last run
+~/dc/logs/<name>/            # per-batch job logs + report + trace.jsonl of the last run
 ~/dc/logs/dc-history.log     # log of all dc / dc-* calls
 ```
 
@@ -636,6 +636,15 @@ So custom check scripts only need to `exit 254/255` to show up as updates or war
 
 **3. Report** – after `run`, the result table and logs are in `~/dc/logs/<name>/` and are mailed to the `mail:` recipients via the SMTP settings in `~/dc/config/mail.yml`. Use `dc batch <name> debug` to run the list interactively with output on the terminal.
 
+**4. Trace** – every `run` and `debug` writes `~/dc/logs/<name>/trace.jsonl` (new on each start, like the job logs; not attached to the mail). It has one JSON line per `cmd`/`job`/`JOB` step and one `"type":"batch"` line per run with the overall result. It holds only names, times and return codes, no commands and no output, so it can be handed to other tools (e.g. an AI reviewing the schedule) without exposing log contents:
+
+```json
+{"run":"nightly-20261126T020001-4711","batch":"nightly","mode":"run","host":"n1","cluster":"c1","step":2,"type":"job","name":"backup","timeout":"6h","start":"2026-11-26T02:00:01+01:00","end":"2026-11-26T02:04:12+01:00","duration_s":251,"rc":0,"result":"OK"}
+{"run":"nightly-20261126T020001-4711","batch":"nightly","mode":"run","host":"n1","cluster":"c1","type":"batch","start":"2026-11-26T02:00:01+01:00","end":"2026-11-26T02:04:13+01:00","duration_s":252,"rc":0,"result":"OK","jobs":1,"errors":0,"warnings":0,"updates":0}
+```
+
+`run` groups the lines of one run, `step` is the position in the list (without empty and comment lines). `cmd` steps have `"name":null` (the command itself is not written) and, as in the report, don't count for the batch result. `result` follows the rc table above. Example: `jq -c 'select(.rc!=0)' ~/dc/logs/nightly/trace.jsonl`.
+
 ---
 
 ## Examples & tests
@@ -701,3 +710,4 @@ AGENTS.md                 # instructions for AI agents (non-interactive recipes,
 * Migrations for existing installations are kept in `updates/<version>.sh` (template: `updates/example.sh`). `dc install` runs each one once.
 * Version numbering `x.y.z` is kept in `VERSION`.
 * All `dc` / `dc-*` calls are logged to `~/dc/logs/dc-history.log`.
+* `dc batch run|debug` writes one JSON line per step and run to `~/dc/logs/<name>/trace.jsonl` (no commands, no output).
