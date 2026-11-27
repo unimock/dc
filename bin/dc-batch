@@ -170,7 +170,7 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
   # create report
   #
   FI=${MDE_DC_LOG_DIR}/$JOB_NAME/report
-  list=$(ls -tr ${MDE_DC_LOG_DIR}/$JOB_NAME | grep -v body | grep -v report | grep -vx trace.jsonl)
+  list=$(ls -tr ${MDE_DC_LOG_DIR}/$JOB_NAME | grep '\.log$')   # job logs only (not report, body, trace.jsonl)
   errors=0
   warnings=0
   updates=0
