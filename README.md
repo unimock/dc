@@ -262,6 +262,7 @@ An app can list several `home` entries (nodes). By default `dc` uses the first e
 dc ls nodes  [--skip] [--short] [--group=<g>] [--node=<n>] [--json]
 dc ls apps   [--skip] [--short] [--app=<a>] [--group=<g>] [--node=<n>] [--json]
 dc ls images [--skip] [--json]      # used images and available updates
+dc ls images --cmds                 # only the update commands, one per outdated image
 dc list nodes all|dc|dcc|used
 dc list apps [-n <node>] [-g <group>] [--sort run_level] [--state active|disabled]
 dc inspect [-n <node>] runtime|config
@@ -339,6 +340,8 @@ For one app use `dc ls apps --json --app=<a>` (same structure, `count` 1). In `a
 | ☑ | `outdated` | `newer_available` | remote image list has another version (column "new version") | 254 |
 | ⬜ | `unmanaged` | `not_in_image_list` | image is not in the remote image list | 0 |
 | ☐ | `unchecked` | `not_inspected` | no remote update check (`--skip`) | 0 |
+
+`dc ls images --cmds` prints no table, only one line `dc image update <app> <image:version>` per outdated image (deduplicated per app), and nothing if all images are current. The exit code is 0, or 1 on errors (e.g. the image list cannot be fetched); `--cmds` cannot be combined with `--skip` or `--json`. Meant for scripts that collect the update commands of several nodes, e.g. `ssh <node> dc ls images --cmds`.
 
 The remote image list is configured in `~/dc/config/cluster.yml` (`image_list.url`, `image_list.groups`). Apps with `image_list.disabled: true` in `dc-app.yml` are not listed at all.
 

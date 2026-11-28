@@ -227,6 +227,8 @@ _dc() {
       COMPREPLY=( $(compgen -W "--skip --json --short --app= --group= --node=" -- "$2") )
       [[ ${#COMPREPLY[@]} == 1 && "${COMPREPLY[0]}" != *= ]] && compopt +o nospace
     fi
+  elif [[ "${COMP_WORDS[1]}" = "ls" && "$COMP_CWORD" -ge "3" && "${COMP_WORDS[2]}" = "images" ]] ; then
+      COMPREPLY=( $(compgen -W "--skip --json --cmds" -- "$2") )
   elif [[ "${COMP_WORDS[1]}" = "ls" && "$COMP_CWORD" -ge "3" ]] && INLIST "${COMP_WORDS[2]}" "nodes images" ; then
       COMPREPLY=( $(compgen -W "--skip --json" -- "$2") )
   # dc list
