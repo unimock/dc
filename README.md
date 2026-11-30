@@ -302,6 +302,18 @@ For one app use `dc ls apps --json --app=<a>` (same structure, `count` 1). In `a
 
 `nodes` items contain, among others, `os_ver`, `arch`, `docker_ver` and `kernel_ver` (`uname -r`). These are read in the same single ssh call per node and cached, so `--skip` shows the last known values. `kernel_ver` stays empty until the node has been inspected once with dc ≥ 1.30.7.
 
+Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed` (same icons as `addapps ls`). It is blank if addapps is not installed or the node was not inspected yet. `M` shows `M` if `mde-monitor` is running. With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0.
+
+| A | `addapps` | meaning |
+|---|---|---|
+| ✅ | `ok` | all installed applications are up to date (exit 0) |
+| ☑ | `outdated` | updates available (exit 254, `addapps update`) |
+| 💡 | `unknown` | version of an application could not be detected (exit 255) or other error |
+| | `missing` | addapps not installed |
+| | `""` | not inspected yet (or node without ssh inspection) |
+
+"Up to date" refers to the version list of the addapps installed on the node; run `addapps refresh` there to get the latest list.
+
 #### Status column
 
 `dc ls apps|nodes|images` show a status per row. With `--json` it is in `status` and `status_reason`. A non-zero exit code marks rows that need attention (useful for batch jobs and monitoring).
