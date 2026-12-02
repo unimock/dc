@@ -302,7 +302,7 @@ For one app use `dc ls apps --json --app=<a>` (same structure, `count` 1). In `a
 
 `nodes` items contain, among others, `os_ver`, `arch`, `docker_ver` and `kernel_ver` (`uname -r`). These are read in the same single ssh call per node and cached, so `--skip` shows the last known values. `kernel_ver` stays empty until the node has been inspected once with dc ≥ 1.30.7.
 
-Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed --latest` (same icons as `addapps ls`). `--latest` (addapps ≥ 0.17.0) compares with the current addapp store without installing anything, so updates are shown even if addapps itself is outdated on the node; older addapps versions ignore the option and only know their own list. It is blank if addapps is not installed or the node was not inspected yet. With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0, the column `M` / field `mde_monitor` (`mde-monitor` running) in 1.36.0.
+Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed --latest` (same icons as `addapps ls`). Since 1.38.0 every inspection first runs `addapps refresh` on the node (timeout 60 s), i.e. addapps itself is updated to the latest store version (no other application is installed or updated). If the refresh fails (store not reachable, `sudo` needs a password), `--latest` (addapps ≥ 0.17.0) still compares with the current addapp store; older addapps versions ignore the option and only know their own list. It is blank if addapps is not installed or the node was not inspected yet. With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0, the column `M` / field `mde_monitor` (`mde-monitor` running) in 1.36.0.
 
 | A | `addapps` | meaning |
 |---|---|---|
@@ -312,7 +312,7 @@ Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) o
 | | `missing` | addapps not installed |
 | | `""` | not inspected yet (or node without ssh inspection) |
 
-"Up to date" refers to the version list of the addapps installed on the node; run `addapps refresh` there to get the latest list.
+"Up to date" refers to the current addapp store (see above); updates are installed with `addapps update` on the node.
 
 #### Status column
 

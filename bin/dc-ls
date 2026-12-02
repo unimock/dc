@@ -350,7 +350,15 @@ lsb_release -d -s 2>/dev/null | sed 's/^/LSB=/'
 command -v freebsd-version >/dev/null 2>&1 && freebsd-version 2>/dev/null | sed 's/^/FREEBSD=/'
 df -h 2>/dev/null | grep '^/dev' | grep -v '^/dev/loop' | awk '{print $5}' | tr -d '%' | sort -n | tail -1 | sed 's/^/DFMAX=/'
 cat /etc/machine-id 2>/dev/null | sed 's/^/MID=/'
-if command -v addapps >/dev/null 2>&1 ; then addapps ls --installed --latest >/dev/null 2>&1 ; echo "ADDAPPS=$?" ; else echo "ADDAPPS=-" ; fi
+if command -v addapps >/dev/null 2>&1 ; then
+  # update addapps itself to the latest store version (installs only addapps, no other app);
+  # </dev/null: must not read the rest of this script from stdin; timeout: store not reachable
+  T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60"
+  $T addapps refresh </dev/null >/dev/null 2>&1
+  addapps ls --installed --latest </dev/null >/dev/null 2>&1 ; echo "ADDAPPS=$?"
+else
+  echo "ADDAPPS=-"
+fi
 docker version --format '{{.Server.Version}}' 2>/dev/null | sed 's/^/DOCKERVER=/'
 REMOTE
 )
@@ -397,9 +405,9 @@ REMOTE
       serial="$MID"
     fi
 
-    # addapps status from the exit code of "addapps ls --installed --latest" on the node
-    # (--latest: compared with the current addapp store, also if addapps itself is
-    # outdated; addapps < 0.17.0 ignores the option and uses its own list)
+    # addapps status from the exit code of "addapps ls --installed --latest" on the node,
+    # run after "addapps refresh" (so addapps itself is current; --latest is the fallback
+    # if the refresh failed, e.g. no sudo without password)
     case "$ADDAPPS" in
       "")  addapps=""         ;;   # not reported (e.g. ssh output incomplete)
       -)   addapps="missing"  ;;   # addapps not installed
