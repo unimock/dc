@@ -302,14 +302,14 @@ For one app use `dc ls apps --json --app=<a>` (same structure, `count` 1). In `a
 
 `nodes` items contain, among others, `os_ver`, `arch`, `docker_ver` and `kernel_ver` (`uname -r`). These are read in the same single ssh call per node and cached, so `--skip` shows the last known values. `kernel_ver` stays empty until the node has been inspected once with dc ≥ 1.30.7.
 
-Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed --latest` (same icons as `addapps ls`). Since 1.38.0 every inspection first runs `addapps refresh` on the node (timeout 60 s), i.e. addapps itself is updated to the latest store version (no other application is installed or updated). If the refresh fails (store not reachable, `sudo` needs a password), `--latest` (addapps ≥ 0.17.0) still compares with the current addapp store; older addapps versions ignore the option and only know their own list. It is blank if addapps is not installed or the node was not inspected yet. Since 1.38.1 the status is live only: the cache (`--skip`, unreachable nodes) only keeps whether addapps is installed, so a node with addapps that was not reached in this run shows 🔃 (`intermittent`). With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0, the column `M` / field `mde_monitor` (`mde-monitor` running) in 1.36.0.
+Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed --latest` (same icons as `addapps ls`). Since 1.38.0 every inspection first runs `addapps refresh` on the node (timeout 60 s), i.e. addapps itself is updated to the latest store version (no other application is installed or updated). If the refresh fails (store not reachable, `sudo` needs a password), `--latest` (addapps ≥ 0.17.0) still compares with the current addapp store; older addapps versions ignore the option and only know their own list. It is blank if addapps is not installed or the node was not inspected yet. Since 1.38.1 the status is live only: the cache (`--skip`, unreachable nodes) only keeps whether addapps is installed, so a node with addapps that was not reached in this run shows 🌙 (`intermittent`). With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0, the column `M` / field `mde_monitor` (`mde-monitor` running) in 1.36.0.
 
 | A | `addapps` | meaning |
 |---|---|---|
 | ✅ | `ok` | all installed applications are up to date (exit 0) |
 | ☑ | `outdated` | updates available (exit 254, `addapps update`) |
 | 💡 | `unknown` | version of an application could not be detected (exit 255) or other error |
-| 🔃 | `intermittent` | addapps installed (cached), but node not reached in this run or `--skip` |
+| 🌙 | `intermittent` | addapps installed (cached), but node not reached in this run or `--skip` |
 | | `missing` | addapps not installed |
 | | `""` | not inspected yet (or node without ssh inspection) |
 
@@ -328,7 +328,7 @@ Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) o
 | ❌ | `error` | `container_count` | number of running containers does not match (also after `dc stop`, or partly paused) | 1 |
 | ⏰ | `disabled` | `app_disabled` | app disabled in `dc-app.yml` (`home[].state`, see `dc app <app> disable`) | 0 |
 | ⏰ | `disabled` | `node_down` | node is in standby (`state: standby` in `node.yml`) | 0 |
-| 🔃 | `intermittent` | `intermittent_link` | node with `connection.type: intermittently` is offline | 0 |
+| 🌙 | `intermittent` | `intermittent_link` | node with `connection.type: intermittently` is offline | 0 |
 | ❓ | `unreachable` | `node_unreachable` | node not reachable or without docker | 1 |
 | ☐ | `unchecked` | `not_inspected` | not inspected (`--skip`) | 0 |
 
@@ -341,7 +341,7 @@ Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) o
 | ❌ | `error` | `disk_critical` | disk usage ≥ 98 % | 1 |
 | ❌ | `error` | `state_mismatch` | detected state differs from `type` (e.g. docker down) | 1 |
 | ⏰ | `standby` | `node_standby` | node not reachable and `state: standby` in `node.yml` | 0 |
-| 🔃 | `intermittent` | `intermittent_link` | node with `connection.type: intermittently` is offline | 0 |
+| 🌙 | `intermittent` | `intermittent_link` | node with `connection.type: intermittently` is offline | 0 |
 | ❓ | `unreachable` | `no_ping` | node not pingable | 1 |
 | ☐ | `unchecked` | `not_inspected` | not inspected (`--skip`) | 0 |
 
@@ -385,7 +385,10 @@ dc node <node> image [config] [-v]  # list/backup/restore node images
 dc node -t <type> <command>         # run for all nodes with type >= <type>
 dc -n <node> ssh [cmd]              # ssh into a node
 dc ssh-control-reset [node ..]      # close stale ssh control masters
+dc addapps update [-n] [node ..]    # "addapps update" on all active nodes with addapps
 ```
+
+`dc addapps update` runs `addapps refresh` and `addapps update` via ssh on every active node that has addapps installed, one node after the other (or only on the given nodes). Which nodes have addapps is taken from the cache of `dc ls nodes` (column `A`), so run `dc ls nodes` first for new nodes. `-n` only lists the nodes. At the end a summary shows ok / failed / unreachable nodes; the exit code is 1 if a node failed or was not reached.
 
 `-t <type>` selects all nodes whose `type` in `node.yml` is **at least** `<type>` in the order `ping < sshd < dock < dc < dcc` (`all` = every node). For example, `-t sshd` matches sshd, dock, dc and dcc nodes; `dc list nodes <type>` prints the same list.
 
@@ -689,6 +692,7 @@ bin/dc-node               # dc node <node> ...  (state, cmd, apps on node, upgra
 bin/dc-config             # dc config / node+app config create|edit|delete; builds ~/.dc/var/dc.yml
 bin/dc-ls                 # dc ls nodes|apps  (live inspection, --skip, --json, --node=, --app=, --group=; all filter apps too)
 bin/dc-image              # dc ls images, image update checks
+bin/dc-addapps            # dc addapps update (addapps update on all nodes with addapps)
 bin/dc-list               # dc list nodes|apps  (plain lists for scripting)
 bin/dc-inspect            # dc inspect runtime|config
 bin/dc-manage             # dc manage: sync/copy apps between nodes, backups

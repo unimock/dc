@@ -1,0 +1,93 @@
+#!/bin/bash
+#
+# dc addapps update [-n] [<node> ..]
+#
+# run "addapps update" on all active nodes that have addapps installed
+# ("installed" in the node cache of "dc ls nodes", ~/.dc/var/nodes/<node>)
+#
+
+. /opt/dc/funcs/global
+
+IAM="dc addapps"
+HOST_DATA_DIR=$HOME/.dc/var/nodes
+
+show_help() {
+  echo ""
+  echo " usage: $IAM update [-n] [<node> ..]"
+  echo ""
+  echo "   $IAM update          # \"addapps refresh\" + \"addapps update\" on all active nodes with addapps"
+  echo "   $IAM update <node> ..  # only on these nodes"
+  echo "   $IAM update -n       # dry run: only list the nodes"
+  echo ""
+  echo "   which nodes have addapps installed is taken from the cache of \"dc ls nodes\""
+  echo "   (run \"dc ls nodes\" first if a node is missing). exit 1 if a node failed or was not reached."
+  echo ""
+}
+
+CMD="$1"
+if [ "$CMD" != "update" ] ; then
+  show_help
+  [ "$CMD" = "" -o "$CMD" = "-h" -o "$CMD" = "--help" ] && exit 0
+  exit 1
+fi
+shift
+
+dry_run=""
+if [ "$1" = "-n" ] ; then
+  dry_run="1"
+  shift
+fi
+
+# nodes: given ones or all active nodes of the cluster
+if [ $# -gt 0 ] ; then
+  nodes="$*"
+else
+  nodes=$( dc-yq '(.nodes.* | select(.state=="active") | path ) [-1]' ${MDE_DC_YAML} | sort )
+fi
+
+# only nodes with addapps installed (cache of dc ls nodes; dc < 1.38.1 cached the status
+# ok/outdated/unknown, which also means installed)
+list=()
+for node in $nodes ; do
+  insp_addapps=""
+  if [ -f $HOST_DATA_DIR/$node ] ; then
+    insp_addapps=$( sed -n 's/^insp_addapps="\(.*\)"$/\1/p' $HOST_DATA_DIR/$node )
+  fi
+  case "$insp_addapps" in
+    ""|missing) [ $# -gt 0 ] && echo "skip $node: addapps not installed (or node not inspected yet, see dc ls nodes)" ;;
+    *)          list+=( "$node" ) ;;
+  esac
+done
+
+if [ ${#list[@]} = 0 ] ; then
+  echo "no node with addapps found (run dc ls nodes first)"
+  exit 0
+fi
+
+if [ "$dry_run" = "1" ] ; then
+  echo "would run addapps update on: ${list[*]}"
+  exit 0
+fi
+
+ok=() ; failed=() ; unreachable=()
+for node in "${list[@]}" ; do
+  echo ""
+  echo "=== $node ==="
+  # refresh first: "addapps update" uses the store list of the installed addapps
+  ssh -o BatchMode=yes -o ConnectTimeout=5 "$node" \
+      'T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60" ; $T addapps refresh >/dev/null 2>&1 ; addapps update' </dev/null
+  rc=$?
+  case $rc in
+    0)   ok+=( "$node" ) ;;
+    255) unreachable+=( "$node" ) ; echo "$node: not reached (ssh rc=255)" ;;
+    *)   failed+=( "$node" ) ; echo "$node: addapps update failed (rc=$rc)" ;;
+  esac
+done
+
+echo ""
+echo "=== summary ==="
+echo "ok          (${#ok[@]}): ${ok[*]}"
+[ ${#failed[@]} -gt 0 ]      && echo "failed      (${#failed[@]}): ${failed[*]}"
+[ ${#unreachable[@]} -gt 0 ] && echo "unreachable (${#unreachable[@]}): ${unreachable[*]}"
+[ ${#failed[@]} -gt 0 -o ${#unreachable[@]} -gt 0 ] && exit 1
+exit 0

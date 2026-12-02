@@ -539,7 +539,7 @@ for line in "${node_lines[@]}" ; do
   #dstate="☝️"
   #dstate="⚠️"
   #dstate="🔁"
-  #dstate="🔃"
+  #dstate="🌙"
 
   jstatus="" ; jreason=""
 

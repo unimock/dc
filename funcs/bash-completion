@@ -58,7 +58,7 @@ _dc() {
     COMPREPLY=( $(compgen -W "$list" -- "$2") )
   # dc
   elif [[ "$COMP_CWORD" == "1" ]] ; then
-    list="completion image app data ssh-control-reset versions update readme inspect node install vserver batch list manage backup config ls mount umount login"
+    list="completion image addapps app data ssh-control-reset versions update readme inspect node install vserver batch list manage backup config ls mount umount login"
     # within an app_dir: offer app- and container-commands
     if [[ -f ./${MDE_DC_YAML_FILE:-dc-app.yml} ]] ; then
       list="$list rmup up rm down ps start stop pause unpause pull state disable enable logs cmd supervisor syslog ovw"
@@ -205,6 +205,13 @@ _dc() {
   # dc login ..
   elif [[  "$COMP_CWORD" == "2" && "$3" == "login" ]] ; then
     COMPREPLY=( $(compgen -W "--root" -- "$2") )
+  # dc addapps update [-n] [<node> ..]
+  elif [[ "${COMP_WORDS[1]}" == "addapps" ]] ; then
+    if [[ "$COMP_CWORD" == "2" ]] ; then
+      COMPREPLY=( $(compgen -W "update" -- "$2") )
+    else
+      COMPREPLY=( $(compgen -W "-n $( dc-list nodes all 2>/dev/null )" -- "$2") )
+    fi
   # dc ls ..
   elif [[  "$COMP_CWORD" == "2" && "$3" == "ls" ]] ; then
     COMPREPLY=( $(compgen -W "apps nodes images addapps" -- "$2") )
