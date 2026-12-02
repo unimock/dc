@@ -302,7 +302,7 @@ For one app use `dc ls apps --json --app=<a>` (same structure, `count` 1). In `a
 
 `nodes` items contain, among others, `os_ver`, `arch`, `docker_ver` and `kernel_ver` (`uname -r`). These are read in the same single ssh call per node and cached, so `--skip` shows the last known values. `kernel_ver` stays empty until the node has been inspected once with dc ≥ 1.30.7.
 
-Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed` (same icons as `addapps ls`). It is blank if addapps is not installed or the node was not inspected yet. `M` shows `M` if `mde-monitor` is running. With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0.
+Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed` (same icons as `addapps ls`). It is blank if addapps is not installed or the node was not inspected yet. With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0, the column `M` / field `mde_monitor` (`mde-monitor` running) in 1.36.0.
 
 | A | `addapps` | meaning |
 |---|---|---|

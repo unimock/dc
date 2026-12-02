@@ -332,16 +332,16 @@ mapfile -t node_lines <<< "$node_data"
 # _inspect_node <node> <os> <type> <machine_id>
 #
 # inspect a single node and print its result as sourceable shell assignments
-# (state/os_ver/arch/dock_ver/size/serial/mde_monitor/addapps). all remote data
+# (state/os_ver/arch/dock_ver/size/serial/addapps). all remote data
 # is gathered in ONE ssh round-trip instead of ~7 separate ssh calls.
 #
 _inspect_node() {
   local node="$1" os="$2" typ="$3" mid="$4"
-  local state os_ver="" arch="" dock_ver="" size="" serial="" mde_monitor="" kernel_ver="" addapps=""
+  local state os_ver="" arch="" dock_ver="" size="" serial="" kernel_ver="" addapps=""
   state=$( dc-node "$node" state )
   if [ "$state" = "$typ" ] && { [ "$state" = "sshd" ] || [ "$state" = "dock" ] || [ "$state" = "dc" ] || [ "$state" = "dcc" ]; } && [ "$os" != "android" ] ; then
     local raw k v
-    local ARCH="" LSB="" VERSION_ID="" FREEBSD="" DFMAX="" MID="" MDEMON="" DOCKERVER="" KERNEL="" ADDAPPS=""
+    local ARCH="" LSB="" VERSION_ID="" FREEBSD="" DFMAX="" MID="" DOCKERVER="" KERNEL="" ADDAPPS=""
     raw=$( ssh "$node" sh -s 2>/dev/null <<'REMOTE'
 uname -m 2>/dev/null | sed 's/^/ARCH=/'
 uname -r 2>/dev/null | sed 's/^/KERNEL=/'
@@ -350,7 +350,6 @@ lsb_release -d -s 2>/dev/null | sed 's/^/LSB=/'
 command -v freebsd-version >/dev/null 2>&1 && freebsd-version 2>/dev/null | sed 's/^/FREEBSD=/'
 df -h 2>/dev/null | grep '^/dev' | grep -v '^/dev/loop' | awk '{print $5}' | tr -d '%' | sort -n | tail -1 | sed 's/^/DFMAX=/'
 cat /etc/machine-id 2>/dev/null | sed 's/^/MID=/'
-pgrep mde-monitor >/dev/null 2>&1 && echo "MDEMON=M"
 if command -v addapps >/dev/null 2>&1 ; then addapps ls --installed >/dev/null 2>&1 ; echo "ADDAPPS=$?" ; else echo "ADDAPPS=-" ; fi
 docker version --format '{{.Server.Version}}' 2>/dev/null | sed 's/^/DOCKERVER=/'
 REMOTE
@@ -363,7 +362,6 @@ REMOTE
         FREEBSD)    FREEBSD="$v" ;;
         DFMAX)      DFMAX="$v" ;;
         MID)        MID="$v" ;;
-        MDEMON)     MDEMON="$v" ;;
         ADDAPPS)    ADDAPPS="$v" ;;
         DOCKERVER)  DOCKERVER="$v" ;;
         KERNEL)     KERNEL="$v" ;;
@@ -399,8 +397,6 @@ REMOTE
       serial="$MID"
     fi
 
-    mde_monitor="$MDEMON"
-
     # addapps status from the exit code of "addapps ls --installed" on the node
     case "$ADDAPPS" in
       "")  addapps=""         ;;   # not reported (e.g. ssh output incomplete)
@@ -416,7 +412,6 @@ REMOTE
   printf 'dock_ver=%q\n'    "$dock_ver"
   printf 'size=%q\n'        "$size"
   printf 'serial=%q\n'      "$serial"
-  printf 'mde_monitor=%q\n' "$mde_monitor"
   printf 'addapps=%q\n'     "$addapps"
   printf 'kernel_ver=%q\n'  "$kernel_ver"
 }
@@ -444,10 +439,10 @@ if [ "$opt_inspect" = "1" ] ; then
   wait
 fi
 
-MASK="|%2s|%-8s|%-4s|%-4s|%-6s|%-6s|%-7s|%-8s|%-7s|%2s|%1s|%-2s|%-2s|%-16s|%-25s|\n"
+MASK="|%2s|%-8s|%-4s|%-4s|%-6s|%-6s|%-7s|%-8s|%-7s|%2s|%-2s|%-2s|%-16s|%-25s|\n"
 if [ "$opt_json" != "1" ] ; then
-  printf "$MASK" "  " "node"     "stat" "type" "groups" "arch"   "os"      "os_ver"   "docker " "A "  "M" "HD"  "id"  "last_inspection"  "description"
-  printf "$MASK" "--" "--------" "----" "----" "------" "------" "-------" "--------" "-------" "--" "-" "--"  "--" "----------------" "-------------------------"
+  printf "$MASK" "  " "node"     "stat" "type" "groups" "arch"   "os"      "os_ver"   "docker " "A "  "HD"  "id"  "last_inspection"  "description"
+  printf "$MASK" "--" "--------" "----" "----" "------" "------" "-------" "--------" "-------" "--" "--"  "--" "----------------" "-------------------------"
 fi
 json_nodes=()
 for line in "${node_lines[@]}" ; do
@@ -462,7 +457,6 @@ for line in "${node_lines[@]}" ; do
   dock_ver=""
   os_ver=""
   size=""
-  mde_monitor=""
   addapps=""
   serial=""
   arch=""
@@ -479,7 +473,6 @@ for line in "${node_lines[@]}" ; do
   if [[ ( "$opt_inspect" == "1" && "$state" == "$typ" ) || ! -f $node_data_file  ]] ; then
     echo "insp_os_ver=\"${os_ver}\""            > $node_data_file
     echo "insp_dock_ver=\"${dock_ver}\""       >> $node_data_file
-    echo "insp_mde_monitor=\"${mde_monitor}\"" >> $node_data_file
     echo "insp_addapps=\"${addapps}\""         >> $node_data_file
     echo "insp_hd_size=\"${size}\""            >> $node_data_file
     echo "insp_machine_id=\"${serial}\""       >> $node_data_file
@@ -490,7 +483,6 @@ for line in "${node_lines[@]}" ; do
   fi
   insp_os_ver=""
   insp_dock_ver=""
-  insp_mde_monitor=""
   insp_addapps=""
   insp_hd_size=""
   insp_machine_id=""
@@ -568,7 +560,7 @@ for line in "${node_lines[@]}" ; do
   if [ "$opt_json" = "1" ] ; then
     # buffer one FS-separated record; the json is built in a single jq pass
     # after the loop (was: one jq -cn fork per node -> a fork storm).
-    json_nodes+=( "${node}${FS}${jstatus}${FS}${jreason}${FS}${yml_state}${FS}${state}${FS}${typ}${FS}${group}${FS}${os}${FS}${insp_os_ver}${FS}${insp_arch}${FS}${insp_dock_ver}${FS}${insp_mde_monitor}${FS}${insp_hd_size}${FS}${insp_machine_id}${FS}${hname}${FS}${connection}${FS}${last_inspect}${FS}${desc}${FS}${insp_kernel_ver}${FS}${insp_addapps}" )
+    json_nodes+=( "${node}${FS}${jstatus}${FS}${jreason}${FS}${yml_state}${FS}${state}${FS}${typ}${FS}${group}${FS}${os}${FS}${insp_os_ver}${FS}${insp_arch}${FS}${insp_dock_ver}${FS}${insp_hd_size}${FS}${insp_machine_id}${FS}${hname}${FS}${connection}${FS}${last_inspect}${FS}${desc}${FS}${insp_kernel_ver}${FS}${insp_addapps}" )
   else
     # emoji from the single source of truth (funcs/status_funcs), no per-row fork
     dstate="${DC_STATUS_EMOJI[nodes:$jstatus]:-??}"
@@ -579,7 +571,7 @@ for line in "${node_lines[@]}" ; do
       unknown)  daddapps="💡" ;;
       *)        daddapps=""   ;;
     esac
-    printf "$MASK" "${dstate}" "${node}" "${state}" "${typ}" "${group}" "${insp_arch}" "${os}" "${insp_os_ver}" "${insp_dock_ver}" "${daddapps}" "${insp_mde_monitor}" "${insp_hd_size}" "${insp_machine_id}" "${last_inspect}" "${desc}"
+    printf "$MASK" "${dstate}" "${node}" "${state}" "${typ}" "${group}" "${insp_arch}" "${os}" "${insp_os_ver}" "${insp_dock_ver}" "${daddapps}" "${insp_hd_size}" "${insp_machine_id}" "${last_inspect}" "${desc}"
   fi
 done
 if [ "$opt_json" = "1" ] ; then
@@ -596,10 +588,10 @@ if [ "$opt_json" = "1" ] ; then
          live_state:.[4], type:.[5],
          groups:(.[6]|split(" ")|map(select(length>0))),
          os:.[7], os_ver:.[8], arch:.[9], docker_ver:.[10],
-         mde_monitor:.[11], hd_size:(.[12]|numornull),
-         machine_id:.[13], fqdn:.[14], connection:.[15],
-         last_inspection:.[16], desc:.[17], kernel_ver:(.[18] // ""),
-         addapps:(.[19] // "")} ]' \
+         hd_size:(.[11]|numornull),
+         machine_id:.[12], fqdn:.[13], connection:.[14],
+         last_inspection:.[15], desc:.[16], kernel_ver:(.[17] // ""),
+         addapps:(.[18] // "")} ]' \
   | dc_json_envelope nodes "$insp_bool"
 fi
 exit $return_code
