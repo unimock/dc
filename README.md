@@ -307,7 +307,7 @@ Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) o
 | A | `addapps` | meaning |
 |---|---|---|
 | ✅ | `ok` | all installed applications are up to date (exit 0) |
-| ☑ | `outdated` | updates available (exit 254, `addapps update`) |
+| ⏫ | `outdated` | updates available (exit 254, `addapps update` or `dc addapps update`) |
 | 💡 | `unknown` | version of an application could not be detected (exit 255) or other error |
 | 🌙 | `intermittent` | addapps installed (cached), but node not reached in this run or `--skip` |
 | | `missing` | addapps not installed |

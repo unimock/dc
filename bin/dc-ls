@@ -449,10 +449,10 @@ if [ "$opt_inspect" = "1" ] ; then
   wait
 fi
 
-MASK="|%2s|%-8s|%-4s|%-4s|%-6s|%-6s|%-7s|%-8s|%-7s|%2s|%-2s|%-2s|%-16s|%-25s|\n"
+MASK="|%2s|%-8s|%-4s|%-4s|%2s|%-6s|%-6s|%-7s|%-8s|%-7s|%-2s|%-2s|%-16s|%-25s|\n"
 if [ "$opt_json" != "1" ] ; then
-  printf "$MASK" "  " "node"     "stat" "type" "groups" "arch"   "os"      "os_ver"   "docker " "A "  "HD"  "id"  "last_inspection"  "description"
-  printf "$MASK" "--" "--------" "----" "----" "------" "------" "-------" "--------" "-------" "--" "--"  "--" "----------------" "-------------------------"
+  printf "$MASK" "  " "node"     "stat" "type" "A "  "groups" "arch"   "os"      "os_ver"   "docker " "HD"  "id"  "last_inspection"  "description"
+  printf "$MASK" "--" "--------" "----" "----" "--" "------" "------" "-------" "--------" "-------" "--"  "--" "----------------" "-------------------------"
 fi
 json_nodes=()
 for line in "${node_lines[@]}" ; do
@@ -598,12 +598,12 @@ for line in "${node_lines[@]}" ; do
     # intermittent icon if installed but not reached in this run
     case "$node_addapps" in
       ok)           daddapps="✅" ;;
-      outdated)     daddapps="☑ " ;;
+      outdated)     daddapps="⏫" ;;
       unknown)      daddapps="💡" ;;
       intermittent) daddapps="${DC_STATUS_EMOJI[nodes:intermittent]}" ;;
       *)            daddapps=""   ;;
     esac
-    printf "$MASK" "${dstate}" "${node}" "${state}" "${typ}" "${group}" "${insp_arch}" "${os}" "${insp_os_ver}" "${insp_dock_ver}" "${daddapps}" "${insp_hd_size}" "${insp_machine_id}" "${last_inspect}" "${desc}"
+    printf "$MASK" "${dstate}" "${node}" "${state}" "${typ}" "${daddapps}" "${group}" "${insp_arch}" "${os}" "${insp_os_ver}" "${insp_dock_ver}" "${insp_hd_size}" "${insp_machine_id}" "${last_inspect}" "${desc}"
   fi
 done
 if [ "$opt_json" = "1" ] ; then
