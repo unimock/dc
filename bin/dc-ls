@@ -480,10 +480,20 @@ for line in "${node_lines[@]}" ; do
     . "$INSPDIR/$node"
   fi
   node_data_file=$HOST_DATA_DIR/$node
+  # addapps: only "installed or not" is cached, the status (ok/outdated/unknown) is live only
+  addapps_cache=""
+  if [ -f $node_data_file ] ; then
+    addapps_cache=$( sed -n 's/^insp_addapps="\(.*\)"$/\1/p' $node_data_file )
+  fi
+  case "$addapps" in
+    "")      ;;                                   # not reported -> keep the cached value
+    missing) addapps_cache="missing"   ;;
+    *)       addapps_cache="installed" ;;
+  esac
   if [[ ( "$opt_inspect" == "1" && "$state" == "$typ" ) || ! -f $node_data_file  ]] ; then
     echo "insp_os_ver=\"${os_ver}\""            > $node_data_file
     echo "insp_dock_ver=\"${dock_ver}\""       >> $node_data_file
-    echo "insp_addapps=\"${addapps}\""         >> $node_data_file
+    echo "insp_addapps=\"${addapps_cache}\""   >> $node_data_file
     echo "insp_hd_size=\"${size}\""            >> $node_data_file
     echo "insp_machine_id=\"${serial}\""       >> $node_data_file
     echo "insp_arch=\"${arch}\""               >> $node_data_file
@@ -501,6 +511,16 @@ for line in "${node_lines[@]}" ; do
   insp_kernel_ver=""
   insp_last_inspect=""
   eval `cat $node_data_file`
+  # addapps status: live from this inspection; installed but not reached (or --skip) -> intermittent
+  # (cache files of dc < 1.38.1 contain the status ok/outdated/unknown = installed)
+  if [ "$addapps" != "" ] ; then
+    node_addapps="$addapps"
+  else
+    case "$insp_addapps" in
+      ""|missing) node_addapps="$insp_addapps" ;;
+      *)          node_addapps="intermittent"  ;;
+    esac
+  fi
   #
   # without inspection (--skip): use last known state from cache
   #
@@ -570,16 +590,18 @@ for line in "${node_lines[@]}" ; do
   if [ "$opt_json" = "1" ] ; then
     # buffer one FS-separated record; the json is built in a single jq pass
     # after the loop (was: one jq -cn fork per node -> a fork storm).
-    json_nodes+=( "${node}${FS}${jstatus}${FS}${jreason}${FS}${yml_state}${FS}${state}${FS}${typ}${FS}${group}${FS}${os}${FS}${insp_os_ver}${FS}${insp_arch}${FS}${insp_dock_ver}${FS}${insp_hd_size}${FS}${insp_machine_id}${FS}${hname}${FS}${connection}${FS}${last_inspect}${FS}${desc}${FS}${insp_kernel_ver}${FS}${insp_addapps}" )
+    json_nodes+=( "${node}${FS}${jstatus}${FS}${jreason}${FS}${yml_state}${FS}${state}${FS}${typ}${FS}${group}${FS}${os}${FS}${insp_os_ver}${FS}${insp_arch}${FS}${insp_dock_ver}${FS}${insp_hd_size}${FS}${insp_machine_id}${FS}${hname}${FS}${connection}${FS}${last_inspect}${FS}${desc}${FS}${insp_kernel_ver}${FS}${node_addapps}" )
   else
     # emoji from the single source of truth (funcs/status_funcs), no per-row fork
     dstate="${DC_STATUS_EMOJI[nodes:$jstatus]:-??}"
-    # addapps column (same icons as "addapps ls"), blank if not installed/unknown
-    case "$insp_addapps" in
-      ok)       daddapps="✅" ;;
-      outdated) daddapps="☑ " ;;
-      unknown)  daddapps="💡" ;;
-      *)        daddapps=""   ;;
+    # addapps column (same icons as "addapps ls"), blank if not installed/unknown,
+    # intermittent icon if installed but not reached in this run
+    case "$node_addapps" in
+      ok)           daddapps="✅" ;;
+      outdated)     daddapps="☑ " ;;
+      unknown)      daddapps="💡" ;;
+      intermittent) daddapps="${DC_STATUS_EMOJI[nodes:intermittent]}" ;;
+      *)            daddapps=""   ;;
     esac
     printf "$MASK" "${dstate}" "${node}" "${state}" "${typ}" "${group}" "${insp_arch}" "${os}" "${insp_os_ver}" "${insp_dock_ver}" "${daddapps}" "${insp_hd_size}" "${insp_machine_id}" "${last_inspect}" "${desc}"
   fi
