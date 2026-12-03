@@ -272,7 +272,7 @@ dc readme                           # print this README
 
 By default `dc ls` inspects the nodes live. `--skip` shows only the cached state (also for a bare `dc ls`), and `--json` produces machine-readable output.
 
-`dc ls nodes` inspects up to `DC_LS_PARALLEL` nodes at the same time (default 16; a new node starts as soon as one is done) and gives each node at most `DC_LS_TIMEOUT` seconds (default 20). A node that does not finish in time (hanging ssh, slow node) is shown as `unreachable` / `inspect_timeout`. Both can be set in the environment, e.g. `DC_LS_TIMEOUT=60 dc ls nodes`.
+`dc ls nodes` and `dc ls apps` inspect up to `DC_LS_PARALLEL` nodes at the same time (default 16; a new node starts as soon as one is done) and give each node at most `DC_LS_TIMEOUT` seconds (default 20). A node that does not finish in time (hanging ssh, slow node) is shown as `unreachable` / `inspect_timeout` (`dc ls nodes`) or its apps as `unreachable` / `node_unreachable` (`dc ls apps`). Both can be set in the environment, e.g. `DC_LS_TIMEOUT=60 dc ls nodes`.
 
 `dc ls apps --app=<a>` limits the list to one app; only the home nodes of that app are inspected. An unknown app is reported on stderr with exit code 2.
 
