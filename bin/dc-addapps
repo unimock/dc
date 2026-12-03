@@ -31,7 +31,8 @@ show_help() {
   echo "   which nodes have addapps installed is taken from the cache of \"dc ls nodes\""
   echo "   (run \"dc ls nodes\" first if a node is missing). update: exit 1 if a node failed or was"
   echo "   not reached. ls/outdated: exit 1 node not reached/error, else 254 updates available,"
-  echo "   255 version unknown, 0 all up to date."
+  echo "   255 version unknown, 0 all up to date. nodes with connection.type intermittently or"
+  echo "   state standby that are not reached are \"intermittent\" (🌙) and no error."
   echo ""
 }
 
@@ -77,6 +78,13 @@ for node in $nodes ; do
   esac
 done
 
+# nodes that are offline by design (connection.type: intermittently, state: standby):
+# not reached -> "intermittent" (🌙) without error exit code, as in "dc ls nodes"
+declare -A _offline_ok
+while read -r _n ; do
+  [ -n "$_n" ] && _offline_ok[$_n]=1
+done < <( dc-yq '(.nodes.* | select(.connection.type == "intermittently" or .state == "standby") | path ) [-1]' ${MDE_DC_YAML} )
+
 if [ ${#list[@]} = 0 ] ; then
   if [ "$opt_json" = "1" ] ; then
     echo "[]" | dc_json_envelope "addapps" true
@@ -118,7 +126,7 @@ if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
     rc="" ; [[ "$out" =~ (^|$'\n')RC=([0-9]+)$ ]] && rc="${BASH_REMATCH[2]}"
     json="${out%RC=*}"
     case "$rc" in
-      "")  status="unreachable" ; json="[]" ;;
+      "")  status="unreachable" ; json="[]" ; [ -n "${_offline_ok[$node]}" ] && status="intermittent" ;;
       0)   status="ok" ;;
       254) status="outdated" ;;
       255) status="unknown" ;;
@@ -126,7 +134,7 @@ if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
     esac
     # no valid json array (e.g. old addapps without --json/--latest) -> error
     if ! json=$( printf '%s' "$json" | jq -c 'if type == "array" then . else error("no array") end' 2>/dev/null ) ; then
-      json="[]" ; [ "$status" != "unreachable" ] && status="error"
+      json="[]" ; [ "$status" != "unreachable" -a "$status" != "intermittent" ] && status="error"
     fi
     case "$status" in
       unreachable|error) return_code=1 ;;
@@ -147,7 +155,9 @@ if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
     # one jq pass for all rows (icons as in "addapps ls")
     printf '%s\n' "${records[@]}" | jq -R -r '
       split("\t") as $r
-      | if ($r[1] == "unreachable" or $r[1] == "error") then
+      | if ($r[1] == "intermittent") then
+          [ "🌙", $r[0], "(offline)", "", "" ]
+        elif ($r[1] == "unreachable" or $r[1] == "error") then
           [ "❓", $r[0], ("(" + (if $r[1] == "error" then "addapps error" else "not reached" end) + ")"), "", "" ]
         else
           ($r[2] | fromjson)[]
@@ -178,7 +188,7 @@ DC_LS_PARALLEL=${DC_LS_PARALLEL:-16}
 DC_ADDAPPS_TIMEOUT=${DC_ADDAPPS_TIMEOUT:-300}
 
 declare -A _pid_node _result _dur
-ok=() ; failed=() ; unreachable=() ; timedout=()
+ok=() ; failed=() ; unreachable=() ; timedout=() ; offline=()
 
 # _print_node <node>: one block per node: status line + indented output
 _print_node() {
@@ -187,7 +197,11 @@ _print_node() {
   case "$rc" in
     0)       icon="✅" ; text="ok"                         ; ok+=( "$node" ) ;;
     124|137) icon="⏰" ; text="timeout (${DC_ADDAPPS_TIMEOUT}s)" ; timedout+=( "$node" ) ;;
-    255)     icon="❓" ; text="not reached (ssh rc=255)"   ; unreachable+=( "$node" ) ;;
+    255)     if [ -n "${_offline_ok[$node]}" ] ; then
+               icon="🌙" ; text="offline (intermittent)"   ; offline+=( "$node" )
+             else
+               icon="❓" ; text="not reached (ssh rc=255)" ; unreachable+=( "$node" )
+             fi ;;
     *)       icon="❌" ; text="failed (rc=$rc)"            ; failed+=( "$node" ) ;;
   esac
   _result[$node]="$icon $text"
@@ -243,6 +257,7 @@ printf '  ok: %s' "${#ok[@]}"
 [ ${#failed[@]} -gt 0 ]      && printf ', failed: %s' "${#failed[@]}"
 [ ${#unreachable[@]} -gt 0 ] && printf ', not reached: %s' "${#unreachable[@]}"
 [ ${#timedout[@]} -gt 0 ]    && printf ', timeout: %s' "${#timedout[@]}"
+[ ${#offline[@]} -gt 0 ]     && printf ', offline (intermittent): %s' "${#offline[@]}"
 echo ""
 [ ${#failed[@]} -gt 0 -o ${#unreachable[@]} -gt 0 -o ${#timedout[@]} -gt 0 ] && exit 1
 exit 0
