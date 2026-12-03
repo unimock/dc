@@ -372,6 +372,8 @@ dc app  <app>  config create <node> <main_service> <app_dir>
 dc app  <app>  config edit|delete|yq
 ```
 
+`dc config rebuild` (also run by `dc install`) rebuilds the cache of all nodes and apps; `refresh` (run by every `dc` call) only the changed ones. Changed apps are rebuilt in parallel, at most `DC_CONFIG_PARALLEL` at a time (default 4), since `docker compose config` per app is the slow part.
+
 ### Nodes
 
 ```

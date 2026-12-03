@@ -71,28 +71,37 @@ _config_refresh()
     rm -rf   $HOME/.dc/var/ssh/config
     mkdir -p $HOME/.dc/var/ssh/config
     mkdir -p $HOME/.dc/var/ssh/control
+    # per node: ONE yq read of node.yml (type, fqdn, port, IdentityFile) instead of
+    # 7 dc-yq calls, of which 3 parsed the growing nodes.yml (yq -i per node).
+    # ControlPath and the substituted IdentityFile are set afterwards in ONE yq -i
+    # pass over nodes.yml (same edits, same order as before).
+    yq_edit=""
     for hyaml in $list ; do
       name=${hyaml#${MDE_DC_HOST_DIR}/}
       name=${name%/node.yml}
       echo "  $name:"                                                                           >> ${nodes_dir}/nodes.yml
       echo "    node_dir: ${MDE_DC_HOST_DIR}/$name"                                             >> ${nodes_dir}/nodes.yml
-      sed "s|^node:||g" $hyaml | sed "s|^|  |g" | grep -o '^[^#]*' | sed '/^[[:space:]]*$/d'    >> ${nodes_dir}/nodes.yml
+      # same filter as "sed s/^node:// | sed s/^/  / | grep -o '^[^#]*' | sed /^\s*$/d", one process
+      sed -e 's|^node:||' -e 's|^|  |' -e 's|#.*||' -e '/^[[:space:]]*$/d' $hyaml              >> ${nodes_dir}/nodes.yml
       #
       # create ssh config file for this node
       #
-      type=$( dc-yq '.node.type'  $hyaml)
+      IFS='|' read -r type n_fqdn n_port n_idfile < <( dc-yq '[.node.type, .node.fqdn, .node.port, .node.ssh_config.IdentityFile] | map(. // "null") | join("|")' $hyaml )
       if [ "$type" = "sshd" -o "$type" = "dc" -o "$type" = "dcc" -o "$type" = "dock"  ] ; then
-        dc-yq -i '.nodes.'$name'.ssh_config.ControlPath = "'$HOME'/.dc/var/ssh/control/'$name'"' ${nodes_dir}/nodes.yml
         # replace variables off IdentityFile
-        IdentityFile=$( dc-yq '.nodes.'$name'.ssh_config.IdentityFile'                             ${nodes_dir}/nodes.yml | envsubst)
-        dc-yq -i '.nodes.'$name'.ssh_config.IdentityFile = "'$IdentityFile'"'                      ${nodes_dir}/nodes.yml
+        IdentityFile=$( printf '%s\n' "$n_idfile" | envsubst )
+        yq_edit+=' | .nodes.'$name'.ssh_config.ControlPath = "'$HOME'/.dc/var/ssh/control/'$name'"'
+        yq_edit+=' | .nodes.'$name'.ssh_config.IdentityFile = "'$IdentityFile'"'
         echo "Host $name"                                                                  > $HOME/.dc/var/ssh/config/$name
-        echo "    HostName $(dc-yq '.node.fqdn'  $hyaml)"                                 >> $HOME/.dc/var/ssh/config/$name
-        echo "    Port $(dc-yq '.node.port'      $hyaml)"                                 >> $HOME/.dc/var/ssh/config/$name
+        echo "    HostName ${n_fqdn}"                                                     >> $HOME/.dc/var/ssh/config/$name
+        echo "    Port ${n_port}"                                                         >> $HOME/.dc/var/ssh/config/$name
         echo "    ControlPath $HOME/.dc/var/ssh/control/%n"                               >> $HOME/.dc/var/ssh/config/$name
         dc-yq '.node.ssh_config' $hyaml | sed -e 's|: | |g' -e 's|^|    |g'               >> $HOME/.dc/var/ssh/config/$name
       fi
     done
+    if [ -n "$yq_edit" ] ; then
+      dc-yq -i ". ${yq_edit}" ${nodes_dir}/nodes.yml
+    fi
     config_change="1"
   fi
   #
@@ -121,29 +130,40 @@ _config_refresh()
     if [ -f ${app_dir}/${relPath}/modified.${stamp} ] ; then
       continue
     else
-      rm -rf ${app_dir}/${relPath}
-      mkdir -p ${app_dir}/${relPath}
-      echo "$last" | awk '{ print $2 }' > ${app_dir}/${relPath}/modified.${stamp}
-      compose_yml=$(dc-yq '.app.control.file' $i)
-      overwrite_file="${DIR}/"${MDE_DC_YAML_FILE%.yml}".overwrite.yml"
-      if [ -f ${overwrite_file} ] ; then
-        echo "rebuild dc app for $i with overwrite file"
-        dc-yq '. *= load("'${overwrite_file}'")' $i > ${app_dir}/${relPath}/${MDE_DC_YAML_FILE}
-      else
-        echo "rebuild dc app for $i"
-        cp $i                                                ${app_dir}/${relPath}/
-      fi
-      ( cd ${MDE_DC_APP_DIR}/${relPath}/  && docker compose config > ${app_dir}/${relPath}/compose.yml )
-      # overrule app name, if node is mailcowdockerized, but keep orig name for "dc node -a <app> nrc"
-      orig_compose_name=$(dc-yq '.name'  ${app_dir}/${relPath}/compose.yml )
-      dc-yq -i '.orig_compose_name = "'$orig_compose_name'"' ${app_dir}/${relPath}/compose.yml
-      app_name=$(dc-yq '.app.overrule_compose_name'  $i)
-      if [ "$app_name" != "null" -a "$app_name" != "" ] ; then
-        dc-yq -i '.name = "'$app_name'"' ${app_dir}/${relPath}/compose.yml
-      fi
       config_change="1"
+      # rebuild in the background, at most DC_CONFIG_PARALLEL at a time: "docker
+      # compose config" is the slow part (~0.4 s CPU per app), the apps are independent
+      (
+        rm -rf ${app_dir}/${relPath}
+        mkdir -p ${app_dir}/${relPath}
+        printf '%s\n' "${last#* }" > ${app_dir}/${relPath}/modified.${stamp}
+        overwrite_file="${DIR}/"${MDE_DC_YAML_FILE%.yml}".overwrite.yml"
+        if [ -f ${overwrite_file} ] ; then
+          echo "rebuild dc app for $i with overwrite file"
+          dc-yq '. *= load("'${overwrite_file}'")' $i > ${app_dir}/${relPath}/${MDE_DC_YAML_FILE}
+        else
+          echo "rebuild dc app for $i"
+          cp $i                                                ${app_dir}/${relPath}/
+        fi
+        ( cd ${MDE_DC_APP_DIR}/${relPath}/  && docker compose config > ${app_dir}/${relPath}/compose.yml )
+        # overrule app name, if node is mailcowdockerized, but keep orig name for "dc node -a <app> nrc"
+        # (one yq -i for both edits; was: read .name, write orig_compose_name, write .name)
+        app_name=$(dc-yq '.app.overrule_compose_name'  $i)
+        if [ "$app_name" != "null" -a "$app_name" != "" ] ; then
+          dc-yq -i '.orig_compose_name = .name | .name = "'$app_name'"' ${app_dir}/${relPath}/compose.yml
+        else
+          dc-yq -i '.orig_compose_name = .name' ${app_dir}/${relPath}/compose.yml
+        fi
+      ) &
+      _rb_running=$(( ${_rb_running:-0} + 1 ))
+      if [ "$_rb_running" -ge "${DC_CONFIG_PARALLEL:-4}" ] ; then
+        wait -n
+        _rb_running=$(( _rb_running - 1 ))
+      fi
     fi
   done
+  wait
+  _rb_running=0
 
   if [ "$config_change" = "1" ] ; then
     mkdir -p `dirname ${MDE_DC_YAML}`
@@ -157,19 +177,22 @@ _config_refresh()
     #
     echo "apps:"                                                              >> ${MDE_DC_YAML}
     list=$( find $app_dir -name "modified.*" )
+    local _host
+    _host=$(hostname)
     for i in $list ; do
       relPath=${i%/modified.*}
       relPath=${relPath#${app_dir}/}
-      compose_yml=$(dc-yq '.app.control.file' $app_dir/${relPath}/${MDE_DC_YAML_FILE})
-      compose_app=$(dc-yq '.name' $app_dir/${relPath}/compose.yml)
+      # control.file and the compose name in ONE yq call (was two)
+      IFS='|' read -r compose_yml compose_app < <( dc-yq '[.app.control.file, load("'$app_dir/${relPath}/compose.yml'").name] | map(. // "null") | join("|")' $app_dir/${relPath}/${MDE_DC_YAML_FILE} )
       echo "  ${compose_app}:"                                                     >> ${MDE_DC_YAML}
       echo "    app_dir: ${MDE_DC_APP_DIR}/${relPath}"                             >> ${MDE_DC_YAML}
       echo "    dc_yml: ${MDE_DC_APP_DIR}/${relPath}/${MDE_DC_YAML_FILE}"          >> ${MDE_DC_YAML}
       echo "    compose_yml: ${MDE_DC_APP_DIR}/${relPath}/${compose_yml}"          >> ${MDE_DC_YAML}
       #                                         remove comments  remove empty lines        remove version       rename service key to dc     substitute "node: ." with hostname                                                 indent
-      cat $app_dir/${relPath}/${MDE_DC_YAML_FILE} | grep -o '^[^#]*' | sed '/^[[:space:]]*$/d' |sed -e "/^version:/d" -e "s/^app:/dc:/g" -e "s/[[:space:]]node: \./ node: $(hostname)/g" -e "s/^/    /g" >> ${MDE_DC_YAML}
+      # (one sed instead of cat|grep|sed|sed, hostname once; "s/#.*//" = grep -o '^[^#]*')
+      sed -e 's/#.*//' -e '/^[[:space:]]*$/d' -e "/^version:/d" -e "s/^app:/dc:/g" -e "s/[[:space:]]node: \./ node: ${_host}/g" -e "s/^/    /g" $app_dir/${relPath}/${MDE_DC_YAML_FILE} >> ${MDE_DC_YAML}
       echo "    compose:"                                                         >> ${MDE_DC_YAML}
-      cat $app_dir/${relPath}/compose.yml | sed -e "s/^/      /g"                 >> ${MDE_DC_YAML}
+      sed -e "s/^/      /g" $app_dir/${relPath}/compose.yml                       >> ${MDE_DC_YAML}
     done
   fi
 }
