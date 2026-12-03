@@ -205,12 +205,14 @@ _dc() {
   # dc login ..
   elif [[  "$COMP_CWORD" == "2" && "$3" == "login" ]] ; then
     COMPREPLY=( $(compgen -W "--root" -- "$2") )
-  # dc addapps update [-n] [<node> ..]
+  # dc addapps update [-n] [<node> ..] / ls|outdated [--json] [<node> ..]
   elif [[ "${COMP_WORDS[1]}" == "addapps" ]] ; then
     if [[ "$COMP_CWORD" == "2" ]] ; then
-      COMPREPLY=( $(compgen -W "update" -- "$2") )
-    else
+      COMPREPLY=( $(compgen -W "update ls outdated" -- "$2") )
+    elif [[ "${COMP_WORDS[2]}" == "update" ]] ; then
       COMPREPLY=( $(compgen -W "-n $( dc-list nodes all 2>/dev/null )" -- "$2") )
+    else
+      COMPREPLY=( $(compgen -W "--json $( dc-list nodes all 2>/dev/null )" -- "$2") )
     fi
   # dc ls ..
   elif [[  "$COMP_CWORD" == "2" && "$3" == "ls" ]] ; then

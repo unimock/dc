@@ -67,6 +67,7 @@ show_help() {
   echo "     hcloud ...                    # link to comptible hcloud version"
   echo "     image  ...                    # list and update images"
   echo "     addapps update [-n] [node ..] # addapps update on all active nodes with addapps"
+  echo "     addapps ls|outdated [--json] [node ..] # installed / outdated addapps per node"
   echo ""
   echo "  build and deploy images on node:"
   echo ""

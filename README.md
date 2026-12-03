@@ -391,9 +391,13 @@ dc node -t <type> <command>         # run for all nodes with type >= <type>
 dc -n <node> ssh [cmd]              # ssh into a node
 dc ssh-control-reset [node ..]      # close stale ssh control masters
 dc addapps update [-n] [node ..]    # "addapps update" on all active nodes with addapps
+dc addapps ls [--json] [node ..]    # installed applications per node (version, latest in store)
+dc addapps outdated [--json] [node ..] # only the outdated applications per node
 ```
 
-`dc addapps update` runs `addapps refresh` and `addapps update` via ssh on every active node that has addapps installed, one node after the other (or only on the given nodes). Which nodes have addapps is taken from the cache of `dc ls nodes` (column `A`), so run `dc ls nodes` first for new nodes. `-n` only lists the nodes. At the end a summary shows ok / failed / unreachable nodes; the exit code is 1 if a node failed or was not reached.
+`dc addapps update` runs `addapps refresh` and `addapps update` via ssh on every active node that has addapps installed (or only on the given nodes), in parallel: at most `DC_LS_PARALLEL` nodes at a time (default 16), each limited to `DC_ADDAPPS_TIMEOUT` seconds (default 300). The output of each node is shown as one block (✅ updated / up to date, ❌ failed, ❓ not reached, ⏰ timeout) as soon as the node is done, so outputs do not mix. Which nodes have addapps is taken from the cache of `dc ls nodes` (column `A`), so run `dc ls nodes` first for new nodes. `-n` only lists the nodes. At the end a summary lists the result per node; the exit code is 1 if a node failed, was not reached or timed out.
+
+`dc addapps ls` and `dc addapps outdated` show the installed resp. only the outdated applications of the same nodes, read-only: they run `addapps ls --installed|--updatable --latest --json` on all nodes in parallel (`DC_LS_PARALLEL`, `DC_LS_TIMEOUT` default 30 s) and compare with the current addapp store, nothing is installed or refreshed (addapps ≥ 0.17.0). Nodes that were not reached or failed are shown with ❓. `--json` prints the envelope of `dc ls --json` with `kind: "addapps"` and one item per node: `node`, `status` (`ok`, `outdated`, `unknown`, `unreachable`, `error`) and `apps[]` (the items of `addapps ls --json`). Exit code: 1 if a node was not reached or failed, otherwise 254 if updates are available, 255 if a version is unknown, 0 if all are up to date.
 
 `-t <type>` selects all nodes whose `type` in `node.yml` is **at least** `<type>` in the order `ping < sshd < dock < dc < dcc` (`all` = every node). For example, `-t sshd` matches sshd, dock, dc and dcc nodes; `dc list nodes <type>` prints the same list.
 
@@ -697,7 +701,7 @@ bin/dc-node               # dc node <node> ...  (state, cmd, apps on node, upgra
 bin/dc-config             # dc config / node+app config create|edit|delete; builds ~/.dc/var/dc.yml
 bin/dc-ls                 # dc ls nodes|apps  (live inspection, --skip, --json, --node=, --app=, --group=; all filter apps too)
 bin/dc-image              # dc ls images, image update checks
-bin/dc-addapps            # dc addapps update (addapps update on all nodes with addapps)
+bin/dc-addapps            # dc addapps update|ls|outdated (addapps on all nodes with addapps)
 bin/dc-list               # dc list nodes|apps  (plain lists for scripting)
 bin/dc-inspect            # dc inspect runtime|config
 bin/dc-manage             # dc manage: sync/copy apps between nodes, backups

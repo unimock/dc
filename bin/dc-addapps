@@ -1,12 +1,16 @@
 #!/bin/bash
 #
 # dc addapps update [-n] [<node> ..]
+# dc addapps ls|outdated [--json] [<node> ..]
 #
-# run "addapps update" on all active nodes that have addapps installed
+# update: run "addapps update" on all active nodes that have addapps installed
 # ("installed" in the node cache of "dc ls nodes", ~/.dc/var/nodes/<node>)
+# ls/outdated: list the installed / outdated applications of these nodes
+# (read-only, compared with the current addapp store, nodes in parallel)
 #
 
 . /opt/dc/funcs/global
+. /opt/dc/funcs/status_funcs
 
 IAM="dc addapps"
 HOST_DATA_DIR=$HOME/.dc/var/nodes
@@ -14,18 +18,25 @@ HOST_DATA_DIR=$HOME/.dc/var/nodes
 show_help() {
   echo ""
   echo " usage: $IAM update [-n] [<node> ..]"
+  echo "        $IAM ls|outdated [--json] [<node> ..]"
   echo ""
   echo "   $IAM update          # \"addapps refresh\" + \"addapps update\" on all active nodes with addapps"
   echo "   $IAM update <node> ..  # only on these nodes"
   echo "   $IAM update -n       # dry run: only list the nodes"
+  echo "                        # nodes in parallel (DC_LS_PARALLEL), DC_ADDAPPS_TIMEOUT per node (300 s)"
+  echo "   $IAM ls              # installed applications per node (version, latest in store)"
+  echo "   $IAM outdated        # only the outdated applications per node"
+  echo "   $IAM ls|outdated --json  # json envelope as \"dc ls --json\", one item per node"
   echo ""
   echo "   which nodes have addapps installed is taken from the cache of \"dc ls nodes\""
-  echo "   (run \"dc ls nodes\" first if a node is missing). exit 1 if a node failed or was not reached."
+  echo "   (run \"dc ls nodes\" first if a node is missing). update: exit 1 if a node failed or was"
+  echo "   not reached. ls/outdated: exit 1 node not reached/error, else 254 updates available,"
+  echo "   255 version unknown, 0 all up to date."
   echo ""
 }
 
 CMD="$1"
-if [ "$CMD" != "update" ] ; then
+if [ "$CMD" != "update" -a "$CMD" != "ls" -a "$CMD" != "outdated" ] ; then
   show_help
   [ "$CMD" = "" -o "$CMD" = "-h" -o "$CMD" = "--help" ] && exit 0
   exit 1
@@ -33,10 +44,17 @@ fi
 shift
 
 dry_run=""
-if [ "$1" = "-n" ] ; then
-  dry_run="1"
-  shift
-fi
+opt_json=""
+args=()
+for a in "$@" ; do
+  case "$a" in
+    -n)     [ "$CMD" = "update" ] && dry_run="1" || { echo "$IAM $CMD: unknown option '$a'" >&2 ; exit 1 ; } ;;
+    --json) [ "$CMD" != "update" ] && opt_json="1" || { echo "$IAM $CMD: unknown option '$a'" >&2 ; exit 1 ; } ;;
+    -*)     echo "$IAM $CMD: unknown option '$a'" >&2 ; exit 1 ;;
+    *)      args+=( "$a" ) ;;
+  esac
+done
+set -- "${args[@]}"
 
 # nodes: given ones or all active nodes of the cluster
 if [ $# -gt 0 ] ; then
@@ -54,14 +72,94 @@ for node in $nodes ; do
     insp_addapps=$( sed -n 's/^insp_addapps="\(.*\)"$/\1/p' $HOST_DATA_DIR/$node )
   fi
   case "$insp_addapps" in
-    ""|missing) [ $# -gt 0 ] && echo "skip $node: addapps not installed (or node not inspected yet, see dc ls nodes)" ;;
+    ""|missing) [ $# -gt 0 ] && echo "skip $node: addapps not installed (or node not inspected yet, see dc ls nodes)" >&2 ;;
     *)          list+=( "$node" ) ;;
   esac
 done
 
 if [ ${#list[@]} = 0 ] ; then
-  echo "no node with addapps found (run dc ls nodes first)"
+  if [ "$opt_json" = "1" ] ; then
+    echo "[]" | dc_json_envelope "addapps" true
+  else
+    echo "no node with addapps found (run dc ls nodes first)"
+  fi
   exit 0
+fi
+
+#
+# ls / outdated: "addapps ls --installed|--updatable --latest --json" on every node,
+# in parallel (sliding window + timeout per node as in "dc ls nodes"). the remote
+# exit code is passed as a last line "RC=<n>": ssh itself returns 255 on a failed
+# connection, which is also the addapps code for "version unknown".
+#
+if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
+  filter="--installed" ; [ "$CMD" = "outdated" ] && filter="--updatable"
+  TMPD=$( mktemp -d "${TMPDIR:-/tmp}/dc-addapps.XXXXXX" )
+  trap 'rm -rf "$TMPD"' EXIT
+  DC_LS_PARALLEL=${DC_LS_PARALLEL:-16}
+  DC_LS_TIMEOUT=${DC_LS_TIMEOUT:-30}
+  _running=0
+  for node in "${list[@]}" ; do
+    timeout -k 2 "$DC_LS_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout=3 "$node" \
+      "addapps ls $filter --latest --json 2>/dev/null ; echo RC=\$?" </dev/null > "$TMPD/$node" 2>/dev/null &
+    _running=$((_running+1))
+    if [ "$_running" -ge "$DC_LS_PARALLEL" ] ; then
+      wait -n
+      _running=$((_running-1))
+    fi
+  done
+  wait
+  # one record per node: node <TAB> status <TAB> apps json array (compact)
+  FS=$'\t'
+  records=()
+  return_code=0
+  for node in "${list[@]}" ; do
+    out=$( cat "$TMPD/$node" )
+    rc="" ; [[ "$out" =~ (^|$'\n')RC=([0-9]+)$ ]] && rc="${BASH_REMATCH[2]}"
+    json="${out%RC=*}"
+    case "$rc" in
+      "")  status="unreachable" ; json="[]" ;;
+      0)   status="ok" ;;
+      254) status="outdated" ;;
+      255) status="unknown" ;;
+      *)   status="error" ;;
+    esac
+    # no valid json array (e.g. old addapps without --json/--latest) -> error
+    if ! json=$( printf '%s' "$json" | jq -c 'if type == "array" then . else error("no array") end' 2>/dev/null ) ; then
+      json="[]" ; [ "$status" != "unreachable" ] && status="error"
+    fi
+    case "$status" in
+      unreachable|error) return_code=1 ;;
+      outdated)          [ "$return_code" != "1" ] && return_code=254 ;;
+      unknown)           [ "$return_code" = "0" ] && return_code=255 ;;
+    esac
+    records+=( "${node}${FS}${status}${FS}${json}" )
+  done
+  if [ "$opt_json" = "1" ] ; then
+    printf '%s\n' "${records[@]}" | jq -R -s '
+      [ split("\n")[] | select(length>0) | split("\t")
+        | {node:.[0], status:.[1], apps:(.[2] | fromjson)} ]' \
+    | dc_json_envelope "addapps" true
+  else
+    MASK="|%2s|%-10s|%-15s|%-8s|%-8s|\n"
+    printf "$MASK" "" "node" "application" "version" "latest"
+    printf "$MASK" "--" "----------" "---------------" "--------" "--------"
+    # one jq pass for all rows (icons as in "addapps ls")
+    printf '%s\n' "${records[@]}" | jq -R -r '
+      split("\t") as $r
+      | if ($r[1] == "unreachable" or $r[1] == "error") then
+          [ "❓", $r[0], ("(" + (if $r[1] == "error" then "addapps error" else "not reached" end) + ")"), "", "" ]
+        else
+          ($r[2] | fromjson)[]
+          | [ ({"ok":"✅","outdated":"⏫","unknown":"💡","unchecked":"✅"}[.status] // "??"),
+              $r[0], .name, (.version // ""), (.latest // "") ]
+        end
+      | join("\u001f")' \
+    | while IFS=$'\x1f' read -r i n a v l ; do
+        printf "$MASK" "$i" "$n" "$a" "$v" "$l"
+      done
+  fi
+  exit $return_code
 fi
 
 if [ "$dry_run" = "1" ] ; then
@@ -69,25 +167,82 @@ if [ "$dry_run" = "1" ] ; then
   exit 0
 fi
 
-ok=() ; failed=() ; unreachable=()
-for node in "${list[@]}" ; do
-  echo ""
-  echo "=== $node ==="
-  # refresh first: "addapps update" uses the store list of the installed addapps
-  ssh -o BatchMode=yes -o ConnectTimeout=5 "$node" \
-      'T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60" ; $T addapps refresh >/dev/null 2>&1 ; addapps update' </dev/null
-  rc=$?
-  case $rc in
-    0)   ok+=( "$node" ) ;;
-    255) unreachable+=( "$node" ) ; echo "$node: not reached (ssh rc=255)" ;;
-    *)   failed+=( "$node" ) ; echo "$node: addapps update failed (rc=$rc)" ;;
+#
+# update: all nodes in parallel (sliding window, timeout per node). the output of
+# each node (stdout+stderr of "addapps update") is captured and printed as one
+# block as soon as the node is done, so the outputs do not interleave.
+#
+TMPD=$( mktemp -d "${TMPDIR:-/tmp}/dc-addapps.XXXXXX" )
+trap 'rm -rf "$TMPD"' EXIT
+DC_LS_PARALLEL=${DC_LS_PARALLEL:-16}
+DC_ADDAPPS_TIMEOUT=${DC_ADDAPPS_TIMEOUT:-300}
+
+declare -A _pid_node _result _dur
+ok=() ; failed=() ; unreachable=() ; timedout=()
+
+# _print_node <node>: one block per node: status line + indented output
+_print_node() {
+  local node="$1" rc icon text l n=0
+  rc=$( cat "$TMPD/$node.rc" 2>/dev/null )
+  case "$rc" in
+    0)       icon="✅" ; text="ok"                         ; ok+=( "$node" ) ;;
+    124|137) icon="⏰" ; text="timeout (${DC_ADDAPPS_TIMEOUT}s)" ; timedout+=( "$node" ) ;;
+    255)     icon="❓" ; text="not reached (ssh rc=255)"   ; unreachable+=( "$node" ) ;;
+    *)       icon="❌" ; text="failed (rc=$rc)"            ; failed+=( "$node" ) ;;
   esac
+  _result[$node]="$icon $text"
+  printf '\n%s %-10s %s  (%ss)\n' "$icon" "$node" "$text" "${_dur[$node]}"
+  while IFS= read -r l ; do
+    [ -z "${l//[[:space:]]/}" ] && continue
+    printf '   │ %s\n' "$l"
+    n=$((n+1))
+  done < "$TMPD/$node.out"
+  if [ "$rc" = "0" ] ; then
+    if [ "$n" = "0" ] ; then
+      printf '   │ %s\n' "all applications up to date"
+      _result[$node]="$icon up to date"
+    else
+      _result[$node]="$icon updated"
+    fi
+  fi
+}
+
+echo "addapps update on ${#list[@]} node(s): ${list[*]}"
+_running=0
+for node in "${list[@]}" ; do
+  (
+    s=$SECONDS
+    # refresh first: "addapps update" uses the store list of the installed addapps
+    timeout -k 5 "$DC_ADDAPPS_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout=5 "$node" \
+        'T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60" ; $T addapps refresh >/dev/null 2>&1 ; addapps update' \
+        </dev/null > "$TMPD/$node.out" 2>&1
+    echo "$?" > "$TMPD/$node.rc"
+    echo "$(( SECONDS - s ))" > "$TMPD/$node.dur"
+  ) &
+  _pid_node[$!]="$node"
+  _running=$((_running+1))
+  if [ "$_running" -ge "$DC_LS_PARALLEL" ] ; then
+    wait -n -p _done
+    _running=$((_running-1))
+    n="${_pid_node[$_done]}" ; read -r "_dur[$n]" < "$TMPD/$n.dur" ; _print_node "$n"
+  fi
+done
+while [ "$_running" -gt 0 ] ; do
+  wait -n -p _done
+  _running=$((_running-1))
+  n="${_pid_node[$_done]}" ; read -r "_dur[$n]" < "$TMPD/$n.dur" ; _print_node "$n"
 done
 
 echo ""
 echo "=== summary ==="
-echo "ok          (${#ok[@]}): ${ok[*]}"
-[ ${#failed[@]} -gt 0 ]      && echo "failed      (${#failed[@]}): ${failed[*]}"
-[ ${#unreachable[@]} -gt 0 ] && echo "unreachable (${#unreachable[@]}): ${unreachable[*]}"
-[ ${#failed[@]} -gt 0 -o ${#unreachable[@]} -gt 0 ] && exit 1
+for node in "${list[@]}" ; do
+  printf '  %-10s %s\n' "$node" "${_result[$node]}"
+done
+echo ""
+printf '  ok: %s' "${#ok[@]}"
+[ ${#failed[@]} -gt 0 ]      && printf ', failed: %s' "${#failed[@]}"
+[ ${#unreachable[@]} -gt 0 ] && printf ', not reached: %s' "${#unreachable[@]}"
+[ ${#timedout[@]} -gt 0 ]    && printf ', timeout: %s' "${#timedout[@]}"
+echo ""
+[ ${#failed[@]} -gt 0 -o ${#unreachable[@]} -gt 0 -o ${#timedout[@]} -gt 0 ] && exit 1
 exit 0
