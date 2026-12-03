@@ -270,7 +270,9 @@ dc versions
 dc readme                           # print this README
 ```
 
-By default `dc ls` inspects the nodes live. `--skip` shows only the cached state, and `--json` produces machine-readable output.
+By default `dc ls` inspects the nodes live. `--skip` shows only the cached state (also for a bare `dc ls`), and `--json` produces machine-readable output.
+
+`dc ls nodes` inspects up to `DC_LS_PARALLEL` nodes at the same time (default 16; a new node starts as soon as one is done) and gives each node at most `DC_LS_TIMEOUT` seconds (default 20). A node that does not finish in time (hanging ssh, slow node) is shown as `unreachable` / `inspect_timeout`. Both can be set in the environment, e.g. `DC_LS_TIMEOUT=60 dc ls nodes`.
 
 `dc ls apps --app=<a>` limits the list to one app; only the home nodes of that app are inspected. An unknown app is reported on stderr with exit code 2.
 
@@ -302,7 +304,7 @@ For one app use `dc ls apps --json --app=<a>` (same structure, `count` 1). In `a
 
 `nodes` items contain, among others, `os_ver`, `arch`, `docker_ver` and `kernel_ver` (`uname -r`). These are read in the same single ssh call per node and cached, so `--skip` shows the last known values. `kernel_ver` stays empty until the node has been inspected once with dc ≥ 1.30.7.
 
-Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed --latest` (same icons as `addapps ls`). Since 1.38.0 every inspection first runs `addapps refresh` on the node (timeout 60 s), i.e. addapps itself is updated to the latest store version (no other application is installed or updated). If the refresh fails (store not reachable, `sudo` needs a password), `--latest` (addapps ≥ 0.17.0) still compares with the current addapp store; older addapps versions ignore the option and only know their own list. It is blank if addapps is not installed or the node was not inspected yet. Since 1.38.1 the status is live only: the cache (`--skip`, unreachable nodes) only keeps whether addapps is installed, so a node with addapps that was not reached in this run shows 🌙 (`intermittent`). With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0, the column `M` / field `mde_monitor` (`mde-monitor` running) in 1.36.0.
+Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) on the node, taken from the exit code of `addapps ls --installed --latest` (same icons as `addapps ls`). Since 1.38.0 every inspection first runs `addapps refresh` on the node (timeout 10 s, before 1.40.0: 60 s), i.e. addapps itself is updated to the latest store version (no other application is installed or updated). If the refresh fails (store not reachable, `sudo` needs a password), `--latest` (addapps ≥ 0.17.0) still compares with the current addapp store; older addapps versions ignore the option and only know their own list. It is blank if addapps is not installed or the node was not inspected yet. Since 1.38.1 the status is live only: the cache (`--skip`, unreachable nodes) only keeps whether addapps is installed, so a node with addapps that was not reached in this run shows 🌙 (`intermittent`). With `--json` the addapps state is in `addapps`. The former column/field `mde_ver` (installed `mde-base` version) was removed in 1.35.0, the column `M` / field `mde_monitor` (`mde-monitor` running) in 1.36.0.
 
 | A | `addapps` | meaning |
 |---|---|---|
@@ -343,6 +345,7 @@ Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) o
 | ⏰ | `standby` | `node_standby` | node not reachable and `state: standby` in `node.yml` | 0 |
 | 🌙 | `intermittent` | `intermittent_link` | node with `connection.type: intermittently` is offline | 0 |
 | ❓ | `unreachable` | `no_ping` | node not pingable | 1 |
+| ❓ | `unreachable` | `inspect_timeout` | inspection took longer than `DC_LS_TIMEOUT` (default 20 s) | 1 |
 | ☐ | `unchecked` | `not_inspected` | not inspected (`--skip`) | 0 |
 
 **`dc ls images`**

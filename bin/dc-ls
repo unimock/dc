@@ -284,10 +284,6 @@ return_code=0
 HOST_DATA_DIR=$HOME/.dc/var/nodes
 mkdir -p $HOST_DATA_DIR
 
-if [ "$1" = "" ] ; then # bare "dc ls" -> inspect; "dc ls nodes" only shows cached info
-  opt_inspect="1"
-fi
-
 if [ "$opt_short" = "1" -a "$opt_json" != "1" ] ; then
   if [ "$opt_group" != "" ] ; then
     list=$(dc-yq '(.nodes.* | (select(.state=="active"),select(.state=="standby")) |  select(.groups[]=="'$opt_group'")  | path ) [-1]' ${MDE_DC_YAML} | sort )
@@ -342,7 +338,9 @@ _inspect_node() {
   if [ "$state" = "$typ" ] && { [ "$state" = "sshd" ] || [ "$state" = "dock" ] || [ "$state" = "dc" ] || [ "$state" = "dcc" ]; } && [ "$os" != "android" ] ; then
     local raw k v
     local ARCH="" LSB="" VERSION_ID="" FREEBSD="" DFMAX="" MID="" DOCKERVER="" KERNEL="" ADDAPPS=""
-    raw=$( ssh "$node" sh -s 2>/dev/null <<'REMOTE'
+    # BatchMode/ConnectTimeout: never wait for a password prompt or a hanging connect
+    # (the whole inspection is also bounded by DC_LS_TIMEOUT, see below)
+    raw=$( ssh -o BatchMode=yes -o ConnectTimeout=3 "$node" sh -s 2>/dev/null <<'REMOTE'
 uname -m 2>/dev/null | sed 's/^/ARCH=/'
 uname -r 2>/dev/null | sed 's/^/KERNEL=/'
 lsb_release -d -s 2>/dev/null | sed 's/^/LSB=/'
@@ -353,7 +351,7 @@ cat /etc/machine-id 2>/dev/null | sed 's/^/MID=/'
 if command -v addapps >/dev/null 2>&1 ; then
   # update addapps itself to the latest store version (installs only addapps, no other app);
   # </dev/null: must not read the rest of this script from stdin; timeout: store not reachable
-  T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60"
+  T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 10"
   $T addapps refresh </dev/null >/dev/null 2>&1
   addapps ls --installed --latest </dev/null >/dev/null 2>&1 ; echo "ADDAPPS=$?"
 else
@@ -427,24 +425,41 @@ REMOTE
 }
 
 #
-# inspection: inspect all nodes in parallel (up to 16 at a time) and stash each
-# result in $INSPDIR/<node>. the display loop below just sources these files, so
-# the slow ssh work no longer happens sequentially node-by-node.
+# inspection: inspect all nodes in parallel and stash each result in
+# $INSPDIR/<node>. the display loop below just sources these files, so the slow
+# ssh work no longer happens sequentially node-by-node.
+# - sliding window (wait -n): at most DC_LS_PARALLEL jobs, a new one starts as
+#   soon as any job is done (fixed batches of 16 waited for the slowest node of
+#   each batch: 3 batches x ~7 s on 38 nodes)
+# - each node is bounded by DC_LS_TIMEOUT seconds (timeout kills the whole job
+#   incl. ssh); a node that hits it is shown as unreachable/inspect_timeout
 #
+DC_LS_PARALLEL=${DC_LS_PARALLEL:-16}
+DC_LS_TIMEOUT=${DC_LS_TIMEOUT:-20}
 INSPDIR=""
 if [ "$opt_inspect" = "1" ] ; then
   INSPDIR=$( mktemp -d "${TMPDIR:-/tmp}/dc-ls.XXXXXX" )
   trap 'rm -rf "$INSPDIR"' EXIT
-  _par=0
+  export -f _inspect_node
+  _running=0
   for line in "${node_lines[@]}" ; do
     [ -z "$line" ] && continue
     IFS=$FS read -r node yml_state typ desc group os mid hname connection <<< "$line"
     if [ "$opt_node" != "" -a "$opt_node" != "$node" ] ; then
       continue
     fi
-    _inspect_node "$node" "$os" "$typ" "$mid" > "$INSPDIR/$node" &
-    _par=$((_par+1))
-    if [ $((_par % 16)) -eq 0 ] ; then wait ; fi
+    (
+      timeout -k 2 "$DC_LS_TIMEOUT" bash -c '_inspect_node "$@"' _ "$node" "$os" "$typ" "$mid" > "$INSPDIR/$node"
+      rc=$?
+      if [ "$rc" = "124" -o "$rc" = "137" ] ; then
+        printf 'state=\ntimed_out=1\n' > "$INSPDIR/$node"
+      fi
+    ) &
+    _running=$((_running+1))
+    if [ "$_running" -ge "$DC_LS_PARALLEL" ] ; then
+      wait -n
+      _running=$((_running-1))
+    fi
   done
   wait
 fi
@@ -472,6 +487,7 @@ for line in "${node_lines[@]}" ; do
   arch=""
   kernel_ver=""
   state=""
+  timed_out=""
 
   #
   # load the result gathered in parallel above (see _inspect_node)
@@ -546,6 +562,12 @@ for line in "${node_lines[@]}" ; do
   if [ "$opt_inspect" != "1" ] ; then
     # no inspection -> just show cached info, mark state as unchecked
     jstatus="unchecked" ; jreason="not_inspected"
+  elif [ "$timed_out" = "1" -a "$connection" = "intermittently" ] ; then
+    jstatus="intermittent" ; jreason="intermittent_link"
+  elif [ "$timed_out" = "1" ] ; then
+    # inspection did not finish within DC_LS_TIMEOUT (hanging ssh, slow node)
+    jstatus="unreachable" ; jreason="inspect_timeout"
+    return_code=1
   elif [ "$state" = "off" ] ; then
     if [ "$connection" = "intermittently" ] ; then
       jstatus="intermittent" ; jreason="intermittent_link"
