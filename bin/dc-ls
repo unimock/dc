@@ -325,22 +325,32 @@ node_data=$( dc-yq -r '
 mapfile -t node_lines <<< "$node_data"
 
 #
-# _inspect_node <node> <os> <type> <machine_id>
+# _inspect_node <node> <os> <type> <machine_id> <fqdn> <yml_state> <connection>
 #
 # inspect a single node and print its result as sourceable shell assignments
-# (state/os_ver/arch/dock_ver/size/serial/addapps). all remote data
-# is gathered in ONE ssh round-trip instead of ~7 separate ssh calls.
+# (state/os_ver/arch/dock_ver/size/serial/addapps). the node state is detected
+# here like "dc-node <node> state" (ping, then dockerd via ssh), but with the
+# fields from the one yq pass above and in the SAME ssh round-trip as the
+# inspection: no dc-node/yq/bash per node (was ~30 process starts per node,
+# the CPU load of "dc ls" on a small controller).
 #
 _inspect_node() {
-  local node="$1" os="$2" typ="$3" mid="$4"
-  local state os_ver="" arch="" dock_ver="" size="" serial="" kernel_ver="" addapps=""
-  state=$( dc-node "$node" state )
-  if [ "$state" = "$typ" ] && { [ "$state" = "sshd" ] || [ "$state" = "dock" ] || [ "$state" = "dc" ] || [ "$state" = "dcc" ]; } && [ "$os" != "android" ] ; then
-    local raw k v
-    local ARCH="" LSB="" VERSION_ID="" FREEBSD="" DFMAX="" MID="" DOCKERVER="" KERNEL="" ADDAPPS=""
+  local node="$1" os="$2" typ="$3" mid="$4" fqdn="$5" ystate="$6" conn="$7"
+  local state="" os_ver="" arch="" dock_ver="" size="" serial="" kernel_ver="" addapps=""
+  local raw="" rc k v DOCKERD=""
+  local ARCH="" LSB="" VERSION_ID="" FREEBSD="" DFMAX="" MID="" DOCKERVER="" KERNEL="" ADDAPPS=""
+  if ping -W 0.5 -c 1 "$fqdn" >/dev/null 2>&1 ; then
+    state="ping"
     # BatchMode/ConnectTimeout: never wait for a password prompt or a hanging connect
     # (the whole inspection is also bounded by DC_LS_TIMEOUT, see below)
-    raw=$( ssh -o BatchMode=yes -o ConnectTimeout=3 "$node" sh -s 2>/dev/null <<'REMOTE'
+    if [ "$typ" = "ping" -o "$os" = "android" ] ; then
+      # no inspection, only the state (dockerd running?)
+      ssh -o BatchMode=yes -o ConnectTimeout=3 "$node" pidof dockerd >/dev/null 2>&1
+      rc=$?
+      [ "$rc" = "0" ] && DOCKERD=1 || DOCKERD=0
+    else
+      raw=$( ssh -o BatchMode=yes -o ConnectTimeout=3 "$node" sh -s 2>/dev/null <<'REMOTE'
+pidof dockerd >/dev/null 2>&1 && echo "DOCKERD=1" || echo "DOCKERD=0"
 uname -m 2>/dev/null | sed 's/^/ARCH=/'
 uname -r 2>/dev/null | sed 's/^/KERNEL=/'
 lsb_release -d -s 2>/dev/null | sed 's/^/LSB=/'
@@ -360,6 +370,24 @@ fi
 docker version --format '{{.Server.Version}}' 2>/dev/null | sed 's/^/DOCKERVER=/'
 REMOTE
 )
+      rc=$?
+      DOCKERD=0 ; [[ $'\n'"$raw" == *$'\nDOCKERD=1'* ]] && DOCKERD=1
+    fi
+    # same ladder as "dc-node <node> state": 255 -> ssh failed (stay ping),
+    # dockerd up -> dock/dc/dcc, otherwise sshd
+    if [ "$rc" != "255" ] ; then
+      if [ "$DOCKERD" = "1" ] ; then
+        state="dock"
+        [ "$typ" = "dc" ]  && state="dc"
+        [ "$typ" = "dcc" ] && state="dcc"
+      else
+        state="sshd"
+      fi
+    fi
+  elif [ "$ystate" = "standby" -o "$conn" = "intermittently" ] ; then
+    state="off"
+  fi
+  if [ "$state" = "$typ" ] && { [ "$state" = "sshd" ] || [ "$state" = "dock" ] || [ "$state" = "dc" ] || [ "$state" = "dcc" ]; } && [ "$os" != "android" ] ; then
     while IFS='=' read -r k v ; do
       case "$k" in
         ARCH)       ARCH="$v" ;;
@@ -449,7 +477,7 @@ if [ "$opt_inspect" = "1" ] ; then
       continue
     fi
     (
-      timeout -k 2 "$DC_LS_TIMEOUT" bash -c '_inspect_node "$@"' _ "$node" "$os" "$typ" "$mid" > "$INSPDIR/$node"
+      timeout -k 2 "$DC_LS_TIMEOUT" bash -c '_inspect_node "$@"' _ "$node" "$os" "$typ" "$mid" "$hname" "$yml_state" "$connection" > "$INSPDIR/$node"
       rc=$?
       if [ "$rc" = "124" -o "$rc" = "137" ] ; then
         printf 'state=\ntimed_out=1\n' > "$INSPDIR/$node"
@@ -470,6 +498,8 @@ if [ "$opt_json" != "1" ] ; then
   printf "$MASK" "--" "--------" "----" "----" "--" "------" "------" "-------" "--------" "-------" "--"  "--" "----------------" "-------------------------"
 fi
 json_nodes=()
+# display loop without process starts per node (no sed/cat/date): bash builtins only
+printf -v now '%(%s)T' -1
 for line in "${node_lines[@]}" ; do
   [ -z "$line" ] && continue
   IFS=$FS read -r node yml_state typ desc group os mid hname connection <<< "$line"
@@ -499,7 +529,9 @@ for line in "${node_lines[@]}" ; do
   # addapps: only "installed or not" is cached, the status (ok/outdated/unknown) is live only
   addapps_cache=""
   if [ -f $node_data_file ] ; then
-    addapps_cache=$( sed -n 's/^insp_addapps="\(.*\)"$/\1/p' $node_data_file )
+    while IFS= read -r l ; do
+      [[ "$l" =~ ^insp_addapps=\"(.*)\"$ ]] && addapps_cache="${BASH_REMATCH[1]}"
+    done < $node_data_file
   fi
   case "$addapps" in
     "")      ;;                                   # not reported -> keep the cached value
@@ -515,7 +547,7 @@ for line in "${node_lines[@]}" ; do
     echo "insp_arch=\"${arch}\""               >> $node_data_file
     echo "insp_state=\"${state}\""             >> $node_data_file
     echo "insp_kernel_ver=\"${kernel_ver}\""   >> $node_data_file
-    echo "insp_last_inspect=$(date +%s)"       >> $node_data_file
+    echo "insp_last_inspect=${now}"            >> $node_data_file
   fi
   insp_os_ver=""
   insp_dock_ver=""
@@ -526,7 +558,7 @@ for line in "${node_lines[@]}" ; do
   insp_state=""
   insp_kernel_ver=""
   insp_last_inspect=""
-  eval `cat $node_data_file`
+  . $node_data_file
   # addapps status: live from this inspection; installed but not reached (or --skip) -> intermittent
   # (cache files of dc < 1.38.1 contain the status ok/outdated/unknown = installed)
   if [ "$addapps" != "" ] ; then
@@ -607,7 +639,7 @@ for line in "${node_lines[@]}" ; do
   #
   last_inspect=""
   if [ "${insp_last_inspect}" != "" ] ; then
-    last_inspect=$(date -d @${insp_last_inspect} +"%Y-%m-%d_%H:%M" )
+    printf -v last_inspect '%(%Y-%m-%d_%H:%M)T' "${insp_last_inspect}"
   fi
   if [ "$opt_json" = "1" ] ; then
     # buffer one FS-separated record; the json is built in a single jq pass

@@ -99,12 +99,23 @@ _config_refresh()
   # check for changed app configurations
   #
   list=$( find ${MDE_DC_APP_DIR} -name '.?*' -prune -o -name ${MDE_DC_YAML_FILE} -print )
+  # newest file per app dir in ONE find/awk pass over all app dirs (was one
+  # find + awk per app on every dc call: ~90 process starts with 44 apps)
+  declare -A _app_last=()
+  if [ -n "$list" ] ; then
+    local _d _l _dirs=()
+    for i in $list ; do _dirs+=( "${i%/${MDE_DC_YAML_FILE}}" ) ; done
+    while IFS=$'\t' read -r _d _l ; do
+      _app_last[$_d]="$_l"
+    done < <( find "${_dirs[@]}" -maxdepth 1 -type f -printf "%h\t%TF_%TT %p\n" \
+              | awk -F'\t' '{ if ($2 > max[$1]) max[$1] = $2 } END { for (d in max) print d "\t" max[d] }' )
+  fi
   for i in $list ; do
     relPath=${i%/${MDE_DC_YAML_FILE}}
     relPath=${relPath#${MDE_DC_APP_DIR}/}
     VAR="${app_dir}/${i#${MDE_DC_APP_DIR}/}"
     DIR="${i%/${MDE_DC_YAML_FILE}}"
-    last=$( find ${MDE_DC_APP_DIR}/${relPath}  -maxdepth 1 -type f -printf "%TF_%TT %p\n" | awk '{if ($0>max) max = $0} END{print max}'   )
+    last="${_app_last[$DIR]}"
     stamp=${last% *}
     #echo "$last"
     if [ -f ${app_dir}/${relPath}/modified.${stamp} ] ; then
