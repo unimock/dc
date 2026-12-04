@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# dc addapps update [-n] [<node> ..]
+# dc addapps update [-n] [--app=<app> ..] [<node> ..]
 # dc addapps ls|outdated [--json] [<node> ..]
 #
 # update: run "addapps update" on all active nodes that have addapps installed
@@ -17,12 +17,13 @@ HOST_DATA_DIR=$HOME/.dc/var/nodes
 
 show_help() {
   echo ""
-  echo " usage: $IAM update [-n] [<node> ..]"
+  echo " usage: $IAM update [-n] [--app=<app> ..] [<node> ..]"
   echo "        $IAM ls|outdated [--json] [<node> ..]"
   echo ""
   echo "   $IAM update          # \"addapps refresh\" + \"addapps update\" on all active nodes with addapps"
   echo "   $IAM update <node> ..  # only on these nodes"
   echo "   $IAM update -n       # dry run: only list the nodes"
+  echo "   $IAM update --app=<app> [<node> ..]  # only this application (repeatable): refresh, then \"addapps update <app>\""
   echo "                        # nodes in parallel (DC_LS_PARALLEL), DC_ADDAPPS_TIMEOUT per node (300 s)"
   echo "   $IAM ls              # installed applications per node (version, latest in store)"
   echo "   $IAM outdated        # only the outdated applications per node"
@@ -46,11 +47,15 @@ fi
 shift
 
 dry_run=""
+apps=()
 opt_json=""
 args=()
 for a in "$@" ; do
   case "$a" in
     -n)     [ "$CMD" = "update" ] && dry_run="1" || { echo "$IAM $CMD: unknown option '$a'" >&2 ; exit 1 ; } ;;
+    --app=*) [ "$CMD" = "update" ] || { echo "$IAM $CMD: unknown option '$a'" >&2 ; exit 1 ; }
+             [[ "${a#--app=}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$IAM update: invalid application name '${a#--app=}'" >&2 ; exit 1 ; }
+             apps+=( "${a#--app=}" ) ;;
     --json) [ "$CMD" != "update" ] && opt_json="1" || { echo "$IAM $CMD: unknown option '$a'" >&2 ; exit 1 ; } ;;
     -*)     echo "$IAM $CMD: unknown option '$a'" >&2 ; exit 1 ;;
     *)      args+=( "$a" ) ;;
@@ -188,7 +193,11 @@ if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
 fi
 
 if [ "$dry_run" = "1" ] ; then
-  echo "would run addapps update on: ${list[*]}"
+  if [ ${#apps[@]} -gt 0 ] ; then
+    echo "would run addapps update ${apps[*]} on: ${list[*]}"
+  else
+    echo "would run addapps update on: ${list[*]}"
+  fi
   exit 0
 fi
 
@@ -239,14 +248,23 @@ _print_node() {
   fi
 }
 
-echo "addapps update on ${#list[@]} node(s): ${list[*]}"
+# remote update command: all outdated applications, or only the ones given with --app
+upd="addapps update"
+if [ ${#apps[@]} -gt 0 ] ; then
+  upd="rc=0 ; for a in ${apps[*]} ; do addapps update \$a || rc=\$? ; done ; exit \$rc"
+fi
+if [ ${#apps[@]} -gt 0 ] ; then
+  echo "addapps update ${apps[*]} on ${#list[@]} node(s): ${list[*]}"
+else
+  echo "addapps update on ${#list[@]} node(s): ${list[*]}"
+fi
 _running=0
 for node in "${list[@]}" ; do
   (
     s=$SECONDS
     # refresh first: "addapps update" uses the store list of the installed addapps
     timeout -k 5 "$DC_ADDAPPS_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout=5 "$node" \
-        'command -v addapps >/dev/null 2>&1 || { echo ADDAPPS=missing ; exit 0 ; } ; T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60" ; $T addapps refresh >/dev/null 2>&1 ; addapps update' \
+        "command -v addapps >/dev/null 2>&1 || { echo ADDAPPS=missing ; exit 0 ; } ; T='' ; command -v timeout >/dev/null 2>&1 && T='timeout 60' ; \$T addapps refresh >/dev/null 2>&1 ; $upd" \
         </dev/null > "$TMPD/$node.out" 2>&1
     echo "$?" > "$TMPD/$node.rc"
     echo "$(( SECONDS - s ))" > "$TMPD/$node.dur"

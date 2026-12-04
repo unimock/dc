@@ -67,7 +67,7 @@ show_help() {
   echo "     backup remote <name> run|mount|umount|ls # copy the current snapshots to a remote node"
   echo "     hcloud ...                    # link to comptible hcloud version"
   echo "     image  ...                    # list and update images"
-  echo "     addapps update [-n] [node ..] # addapps update on all active nodes with addapps"
+  echo "     addapps update [-n] [--app=<app> ..] [node ..] # addapps update on all active nodes with addapps"
   echo "     addapps ls|outdated [--json] [node ..] # installed / outdated addapps per node"
   echo "     exec [options] <cmd>          # run a command on nodes (type >= sshd) in parallel (dc exec --help)"
   echo ""
