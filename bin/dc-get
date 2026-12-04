@@ -1,0 +1,152 @@
+#!/bin/bash
+#
+# dc get [options] <remote-path> [<local-dir>]     fetch a file or directory from nodes (type >= sshd)
+#
+# nodes in parallel like dc exec (funcs/node_select); the path of each node is stored in
+# <local-dir>/<node>/<name> (default ./dc-get). Transfer: tar over ssh (only tar is needed on the node).
+#
+
+. /opt/dc/funcs/global
+. /opt/dc/funcs/status_funcs
+. /opt/dc/funcs/node_select
+
+IAM="dc get"
+
+show_help() {
+  echo ""
+  echo " usage: $IAM [options] <remote-path> [<local-dir>]"
+  echo ""
+  echo "   fetches <remote-path> (file or directory) from all active/standby nodes with type >= sshd"
+  echo "   (or the selected ones) to <local-dir>/<node>/<name> (default <local-dir>: ./dc-get)."
+  echo "   ~ (quoted: '~/..') and relative paths are resolved on the node (home of the ssh user). An older copy of the"
+  echo "   same path in <local-dir>/<node>/ is replaced."
+  echo ""
+  echo "   options:"
+  echo "     -t, --type=<type>        only nodes with type >= <type>   (sshd < dock < dc < dcc)"
+  echo "     -T, --type-only=<type>   only nodes with exactly this type"
+  echo "     -g, --group=<group>      only nodes with <group> in groups: of node.yml"
+  echo "     -n, --node=<n>[,<n>..]   only these nodes (repeatable)"
+  echo "     --full-path              store the full path: <local-dir>/<node>/<absolute path on the node>"
+  echo "     --stdout                 only for a file: show the content instead of storing it"
+  echo "     -q, --quiet              no output of successful nodes, only the status line"
+  echo "     -qq                      no output at all, only the exit code"
+  echo "     --json                   json envelope as \"dc ls --json\": one item per node"
+  echo "     --raw                    only with --stdout: '# <node>@<cluster>: <path>' + content per node"
+  echo "     --dry-run                only list the nodes"
+  echo "     -h, --help               this help"
+  echo ""
+  echo "   DC_LS_PARALLEL nodes at a time (16), DC_EXEC_TIMEOUT seconds per node (300)."
+  echo "   exit 1 if a node failed (e.g. path not found), was not reached or timed out."
+  echo "   fetched files can hold secrets (.env, keys): handle them with care."
+  echo ""
+  echo "   examples:"
+  echo "     $IAM -t dcc '~/dc/config/cluster.yml'        # -> ./dc-get/<node>/cluster.yml"
+  echo "     $IAM -T dock /etc/docker/daemon.json /tmp/x  # -> /tmp/x/<node>/daemon.json"
+  echo "     $IAM --full-path -n vw,arm5 /etc/hosts       # -> ./dc-get/<node>/etc/hosts"
+  echo "     $IAM --stdout -n vw /etc/os-release"
+  echo ""
+}
+
+if [ $# = 0 ] ; then
+  show_help
+  exit 0
+fi
+
+opt_full="" opt_stdout=""
+args=()
+while [ $# -gt 0 ] ; do
+  case "$1" in
+    -h|--help)   show_help ; exit 0 ;;
+    --full-path) opt_full="1" ; shift ; continue ;;
+    --stdout)    opt_stdout="1" ; shift ; continue ;;
+    --)          shift ; args+=( "$@" ) ; break ;;
+  esac
+  ns_opt "$@" && { shift $NS_SHIFT ; continue ; }
+  case "$1" in
+    -*) _die "unknown option '$1' (see $IAM --help)" ;;
+    *)  args+=( "$1" ) ; shift ;;
+  esac
+done
+ns_check
+[ ${#args[@]} -ge 1 -a ${#args[@]} -le 2 ] || _die "needs <remote-path> [<local-dir>] (see $IAM --help)"
+rpath="${args[0]}"
+dest="${args[1]:-./dc-get}"
+dest_disp="${dest%/}"
+[ -n "$opt_raw" -a -z "$opt_stdout" ] && _die "--raw only with --stdout"
+[ -n "$opt_stdout" -a -n "$opt_full" ] && _die "--stdout and --full-path exclude each other"
+[ -n "$opt_stdout" -a ${#args[@]} = 2 ] && _die "--stdout stores nothing, no <local-dir>"
+
+ns_select
+ns_empty get
+if [ -n "$opt_dry" ] ; then
+  if [ -n "$opt_stdout" ] ; then
+    echo "would show '$rpath' of: ${list[*]}"
+  else
+    echo "would get '$rpath' to $dest/<node>/ from: ${list[*]}"
+  fi
+  exit 0
+fi
+
+# remote part: P = path (~ expanded on the node), checks, then tar to stdout (or cat with --stdout).
+# exit 3 = not found / not a file (message on stderr).
+q_path=$( printf '%q' "$rpath" )
+remote="P=$q_path"'
+case "$P" in "~") P="$HOME" ;; "~/"*) P="$HOME/${P#"~/"}" ;; esac
+[ -e "$P" -o -L "$P" ] || { echo "not found: $P" >&2 ; exit 3 ; }'
+if [ -n "$opt_stdout" ] ; then
+  remote="$remote"'
+[ -f "$P" ] || { echo "not a file: $P" >&2 ; exit 3 ; }
+cat "$P"'
+elif [ -n "$opt_full" ] ; then
+  remote="$remote"'
+A="$(cd "$(dirname "$P")" && pwd -P)/$(basename "$P")" || exit 3
+cd / && tar -cf - "${A#/}"'
+else
+  remote="$remote"'
+cd "$(dirname "$P")" && tar -cf - "$(basename "$P")"'
+fi
+
+if [ -z "$opt_stdout" ] ; then
+  mkdir -p "$dest" || _die "cannot create <$dest>"
+  dest=$( cd "$dest" && pwd )
+fi
+
+ns_job() {
+  local node="$1" tarf="$NS_TMPD/$1.tar" top rc
+  if [ -n "$opt_stdout" ] ; then
+    ns_ssh "$node" "$remote"
+    return
+  fi
+  ns_ssh "$node" "$remote" > "$tarf"
+  rc=$?
+  [ "$rc" = 0 ] || { rm -f "$tarf" ; return $rc ; }
+  # first member = the fetched file/dir itself: replace an older copy of it
+  top=$( tar -tf "$tarf" | head -n1 ) ; top="${top%/}"
+  [ -n "$top" ] || { echo "empty transfer" ; return 1 ; }
+  mkdir -p "$dest/$node" && rm -rf "${dest:?}/$node/$top" \
+    && tar -C "$dest/$node" --no-same-owner -xf "$tarf" || { echo "local extract to <$dest/$node> failed" ; return 1 ; }
+  rm -f "$tarf"
+  echo "$dest/$node/$top" > "$NS_TMPD/$node.target"
+  du -sb "$dest/$node/$top" | cut -f1 > "$NS_TMPD/$node.bytes"
+  return 0
+}
+
+ns_ok_text() {
+  [ -n "$opt_stdout" ] && { echo "ok" ; return ; }
+  local t ; t=$( cat "$NS_TMPD/$1.target" )
+  echo "ok -> $dest_disp/${t#"$dest/"} ($(cat "$NS_TMPD/$1.bytes") bytes)"
+}
+
+ns_json_extra() {
+  if [ -n "$opt_stdout" ] ; then
+    jq -n --arg path "$rpath" --rawfile output "$NS_TMPD/$1.out" '{path:$path, target:null, bytes:null, output:$output}'
+  else
+    jq -n --arg path "$rpath" --arg target "$(cat "$NS_TMPD/$1.target" 2>/dev/null)" \
+          --arg bytes "$(cat "$NS_TMPD/$1.bytes" 2>/dev/null)" --rawfile output "$NS_TMPD/$1.out" \
+       '{path:$path, target:(if $target == "" then null else $target end), bytes:($bytes|tonumber? // null), output:$output}'
+  fi
+}
+NS_RAW_LABEL="$rpath"
+
+ns_run
+ns_finish get

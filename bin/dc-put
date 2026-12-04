@@ -1,0 +1,239 @@
+#!/bin/bash
+#
+# dc put [options] <local-path> <remote-path>      copy a file or directory to nodes (type >= sshd)
+#
+# nodes in parallel like dc exec (funcs/node_select). Target rule as cp: an existing directory (or a
+# path ending with /) gets the source inside under its name, else <remote-path> is the new name.
+# Per node first a check (new / changed / unchanged via sha256), unchanged targets are skipped.
+# Transfer: tar over ssh into a temp dir next to the target, then moved in place (only tar is needed
+# on the node). No sudo: the rights of the ssh user apply.
+#
+
+. /opt/dc/funcs/global
+. /opt/dc/funcs/status_funcs
+. /opt/dc/funcs/node_select
+
+IAM="dc put"
+
+show_help() {
+  echo ""
+  echo " usage: $IAM [options] <local-path> <remote-path>"
+  echo ""
+  echo "   copies <local-path> (file or directory) to all active/standby nodes with type >= sshd (or the"
+  echo "   selected ones). <remote-path> as with cp: an existing directory or a path ending with / gets the"
+  echo "   source inside under its name, else <remote-path> is the new name. ~ (quoted: '~/..') and relative"
+  echo "   paths are resolved on the node (home of the ssh user). A target directory is replaced as a whole"
+  echo "   (files that are not in the source are gone afterwards)."
+  echo "   Each node is checked first: new, changed or unchanged (content, --mode, --owner);"
+  echo "   unchanged targets are not written. No sudo: the rights of the ssh user apply."
+  echo ""
+  echo "   options:"
+  echo "     -t, --type=<type>        only nodes with type >= <type>   (sshd < dock < dc < dcc)"
+  echo "     -T, --type-only=<type>   only nodes with exactly this type"
+  echo "     -g, --group=<group>      only nodes with <group> in groups: of node.yml"
+  echo "     -n, --node=<n>[,<n>..]   only these nodes (repeatable)"
+  echo "     --backup                 copy an existing target to <target>.dc-bak first (replaces an older one)"
+  echo "     --mode=<mode>            chmod of the target (only for a file, e.g. 640)"
+  echo "     --owner=<user>[:<group>] chown of the target (recursive for a directory)"
+  echo "     -p, --mkdir              create a missing parent directory"
+  echo "     --force                  write unchanged targets too"
+  echo "     --diff                   only for a file: show the changes (diff -u node -> local)"
+  echo "     -q, --quiet              no output of successful nodes, only the status line"
+  echo "     -qq                      no output at all, only the exit code"
+  echo "     --json                   json envelope as \"dc ls --json\": one item per node"
+  echo "     --dry-run                only check: new / changed / unchanged per node, nothing is written"
+  echo "     -h, --help               this help"
+  echo ""
+  echo "   DC_LS_PARALLEL nodes at a time (16), DC_EXEC_TIMEOUT seconds per ssh call (300)."
+  echo "   exit 1 if a node failed (e.g. directory not found, no rights), was not reached or timed out."
+  echo ""
+  echo "   examples:"
+  echo "     $IAM --dry-run --diff -T dock ./daemon.json /etc/docker/daemon.json"
+  echo "     $IAM -g home --backup ./motd /etc/motd"
+  echo "     $IAM -n vw,arm5 --mode=755 ./check.sh /usr/local/bin/"
+  echo "     $IAM -p -t dcc ./templates '~/dc/local/'      # -> ~/dc/local/templates"
+  echo ""
+}
+
+if [ $# = 0 ] ; then
+  show_help
+  exit 0
+fi
+
+opt_backup="" opt_mode="" opt_owner="" opt_mkdir="" opt_force="" opt_diff=""
+args=()
+while [ $# -gt 0 ] ; do
+  case "$1" in
+    -h|--help)  show_help ; exit 0 ;;
+    --backup)   opt_backup="1" ; shift ; continue ;;
+    --mode=*)   opt_mode="${1#--mode=}" ; shift ; continue ;;
+    --owner=*)  opt_owner="${1#--owner=}" ; shift ; continue ;;
+    -p|--mkdir) opt_mkdir="1" ; shift ; continue ;;
+    --force)    opt_force="1" ; shift ; continue ;;
+    --diff)     opt_diff="1" ; shift ; continue ;;
+    --)         shift ; args+=( "$@" ) ; break ;;
+  esac
+  ns_opt "$@" && { shift $NS_SHIFT ; continue ; }
+  case "$1" in
+    -*) _die "unknown option '$1' (see $IAM --help)" ;;
+    *)  args+=( "$1" ) ; shift ;;
+  esac
+done
+ns_check
+[ -n "$opt_raw" ] && _die "--raw is not supported"
+[ ${#args[@]} = 2 ] || _die "needs <local-path> <remote-path> (see $IAM --help)"
+lpath="${args[0]}"
+rpath="${args[1]}"
+[ -e "$lpath" ] || _die "local path <$lpath> not found"
+[ -L "$lpath" ] && _die "local path <$lpath> is a symlink, give the file or directory itself"
+[ -z "$opt_mode" ] || [[ "$opt_mode" =~ ^[0-7]{3,4}$ ]] || _die "--mode needs an octal mode (e.g. 640)"
+[ -n "$opt_mode" -a -d "$lpath" ] && _die "--mode only for a file"
+[ -n "$opt_diff" -a -d "$lpath" ] && _die "--diff only for a file"
+[ -z "$opt_owner" ] || [[ "$opt_owner" =~ ^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$ ]] || _die "--owner needs <user>[:<group>]"
+
+# absolute local path and name
+if [ -d "$lpath" ] ; then
+  lpath=$( cd "$lpath" && pwd ) || _die "cannot read <$lpath>"
+  ltype="d"
+else
+  lpath="$( cd "$(dirname "$lpath")" && pwd )/$(basename "$lpath")" || _die "cannot read <$lpath>"
+  ltype="f"
+fi
+[ "$lpath" = "/" ] && _die "local path / is not supported"
+lname=$( basename "$lpath" )
+ldir=$( dirname "$lpath" )
+
+ns_select
+ns_empty put
+
+# hash of a file or directory (same on the manager and on the nodes, only sh + coreutils): content,
+# names, symlink targets, directories; not owner, mode or times
+HFUNC='_h() {
+  if [ -d "$1" ] && [ ! -L "$1" ] ; then
+    ( cd "$1" && find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r f ; do
+        if [ -L "$f" ] ; then echo "L $f $(readlink "$f")"
+        elif [ -d "$f" ] ; then echo "D $f"
+        else echo "F $f $(sha256sum < "$f" | cut -c1-64)" ; fi
+      done ) | sha256sum | cut -c1-64
+  else
+    echo "F $(sha256sum < "$1" | cut -c1-64)" | sha256sum | cut -c1-64
+  fi
+}'
+eval "$HFUNC"
+lhash=$( _h "$lpath" ) || _die "cannot read <$lpath>"
+
+q() { printf '%q' "$1" ; }
+
+# remote check: target T (cp rule), parent D, type, hash, mode/owner. one "key=value" per line.
+remote_check="$HFUNC
+R=$(q "$rpath") ; N=$(q "$lname")"'
+case "$R" in "~") R="$HOME" ;; "~/"*) R="$HOME/${R#"~/"}" ;; esac
+case "$R" in
+  */) D="${R%/}" ; T="${D%/}/$N" ;;
+  *)  if [ -d "$R" ] && [ ! -L "$R" ] ; then D="$R" ; T="${R%/}/$N" ; else D=$(dirname "$R") ; T="$R" ; fi ;;
+esac
+[ -z "$D" ] && D=/
+echo "D=$D"
+echo "T=$T"
+if [ -d "$D" ] ; then echo "DIR=1" ; else echo "DIR=0" ; fi
+if [ -L "$T" ] ; then echo "TY=l" ; elif [ -d "$T" ] ; then echo "TY=d" ; elif [ -e "$T" ] ; then echo "TY=f" ; else echo "TY=none" ; fi
+if [ -e "$T" ] && [ ! -L "$T" ] ; then echo "H=$(_h "$T")" ; echo "S=$(stat -c "%a %U:%G %u:%g" "$T")" ; fi
+true'
+
+# sed escapes for tar --transform
+_re()  { printf '%s' "$1" | sed -e 's/[]\/$*.^[|]/\\&/g' ; }
+_rep() { printf '%s' "$1" | sed -e 's/[\/&|]/\\&/g' ; }
+
+# _mode_ok <stat line>: --mode/--owner already as wanted
+_mode_ok() {
+  local a u n
+  read -r a u n <<< "$1"
+  if [ -n "$opt_mode" ] && [ "$a" != "$(printf '%o' "0$opt_mode")" ] ; then return 1 ; fi
+  if [ -n "$opt_owner" ] ; then
+    if [[ "$opt_owner" == *:* ]] ; then
+      [ "$opt_owner" = "$u" -o "$opt_owner" = "$n" ] || return 1
+    else
+      [ "$opt_owner" = "${u%%:*}" -o "$opt_owner" = "${n%%:*}" ] || return 1
+    fi
+  fi
+  return 0
+}
+
+ns_job() {
+  local node="$1" out rc k v D="" T="" DIR="" TY="" H="" S="" change tname remote_write bkp=""
+  out=$( ns_ssh "$node" "$remote_check" ) ; rc=$?
+  [ "$rc" = 0 ] || return $rc
+  while IFS='=' read -r k v ; do
+    case "$k" in D) D="$v" ;; T) T="$v" ;; DIR) DIR="$v" ;; TY) TY="$v" ;; H) H="$v" ;; S) S="$v" ;; esac
+  done <<< "$out"
+  echo "$T" > "$NS_TMPD/$node.target"
+  [ -n "$T" -a -n "$D" ] || { echo "no target from the node" ; return 1 ; }
+  case "$T" in /|/*/..|/..|*/.|.) echo "refusing target <$T>" ; return 3 ;; esac
+  if [ "$TY" = "d" ] && [[ "$T" =~ ^/+[^/]+/*$ ]] ; then echo "refusing to replace the top-level directory <$T>" ; return 3 ; fi
+  if [ "$TY" = "l" ] ; then echo "target <$T> is a symlink on the node, give the real path" ; return 3 ; fi
+  if [ "$TY" != "none" -a "$TY" != "$ltype" ] ; then
+    [ "$TY" = "d" ] && echo "type mismatch: <$T> is a directory on the node, the source is a file"
+    [ "$TY" = "f" ] && echo "type mismatch: <$T> is a file on the node, the source is a directory"
+    return 3
+  fi
+  if [ "$DIR" != "1" -a -z "$opt_mkdir" ] ; then echo "directory not found: $D (use -p)" ; return 3 ; fi
+  if [ "$TY" = "none" ] ; then
+    change="new"
+  elif [ "$H" = "$lhash" ] && _mode_ok "$S" ; then
+    change="unchanged"
+  else
+    change="changed"
+  fi
+  if [ -n "$opt_diff" -a "$change" = "changed" -a "$H" != "$lhash" ] ; then
+    ns_ssh "$node" "cat $(q "$T")" | diff -u --label "$node:$T" --label "$lpath" - "$lpath"
+  fi
+  if [ -n "$opt_dry" ] ; then
+    echo "$change (dry-run)" > "$NS_TMPD/$node.change"
+    return 0
+  fi
+  if [ "$change" = "unchanged" -a -z "$opt_force" ] ; then
+    echo "unchanged" > "$NS_TMPD/$node.change"
+    return 0
+  fi
+  # write: extract into a temp dir next to the target, mode/owner there, backup, then move in place
+  tname=$( basename "$T" )
+  [ -n "$opt_backup" -a "$TY" != "none" ] && bkp="$T.dc-bak"
+  remote_write="T=$(q "$T") ; D=$(q "$D") ; N=$(q "$tname") ; MK=$(q "$opt_mkdir") ; BK=$(q "$bkp") ; MODE=$(q "$opt_mode") ; OWN=$(q "$opt_owner")"'
+if [ ! -d "$D" ] ; then
+  if [ -n "$MK" ] ; then mkdir -p "$D" || exit 1 ; else echo "directory not found: $D" >&2 ; exit 3 ; fi
+fi
+X=$(mktemp -d "$D/.dc-put.XXXXXX") || exit 1
+trap '"'"'rm -rf "$X"'"'"' EXIT
+tar -C "$X" --no-same-owner -xf - || { echo "extract failed" >&2 ; exit 1 ; }
+if [ -n "$MODE" ] ; then chmod "$MODE" "$X/$N" || exit 1 ; fi
+if [ -n "$OWN" ] ; then chown -R "$OWN" "$X/$N" || exit 1 ; fi
+if [ -n "$BK" ] ; then rm -rf "$BK" && cp -a "$T" "$BK" || { echo "backup to $BK failed" >&2 ; exit 1 ; } ; fi
+if [ -e "$T" ] || [ -L "$T" ] ; then rm -rf "$T" || exit 1 ; fi
+mv "$X/$N" "$T" || exit 1'
+  tar -C "$ldir" --transform "s|^$(_re "$lname")|$(_rep "$tname")|" -cf - "$lname" | ns_ssh "$node" "$remote_write"
+  rc=${PIPESTATUS[1]}
+  [ "$rc" = 0 ] || return $rc
+  [ "$change" = "unchanged" ] && change="unchanged, written (--force)"
+  echo "$change" > "$NS_TMPD/$node.change"
+  [ -n "$bkp" ] && echo "$bkp" > "$NS_TMPD/$node.backup"
+  return 0
+}
+
+ns_ok_text() {
+  local t="ok, $(cat "$NS_TMPD/$1.change") -> $(cat "$NS_TMPD/$1.target")"
+  [ -f "$NS_TMPD/$1.backup" ] && t="$t (backup $(cat "$NS_TMPD/$1.backup"))"
+  echo "$t"
+}
+
+ns_json_extra() {
+  local change="" ; [ -f "$NS_TMPD/$1.change" ] && change=$( cat "$NS_TMPD/$1.change" )
+  jq -n --arg source "$lpath" --arg target "$(cat "$NS_TMPD/$1.target" 2>/dev/null)" --arg change "${change%% *}" \
+        --arg dry "$opt_dry" --arg force "$opt_force" --arg backup "$(cat "$NS_TMPD/$1.backup" 2>/dev/null)" --rawfile output "$NS_TMPD/$1.out" \
+     '{source:$source, target:(if $target == "" then null else $target end),
+       change:(if $change == "" then null else ($change|rtrimstr(",")) end), dry_run:($dry == "1"),
+       forced:($force == "1"),
+       backup:(if $backup == "" then null else $backup end), output:$output}'
+}
+
+ns_run
+ns_finish put

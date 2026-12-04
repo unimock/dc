@@ -46,7 +46,8 @@ _dc() {
       COMPREPLY=( $(compgen -W "-f -n -t --follow --timestamps --since --until --no-color" -- "$2") )
     fi
   # dc exec [-q|-qq|--raw|--json] [--dry-run] [-t|-T <type>] [-g <group>] [-n <node>] <cmd> ..
-  elif [[ "${COMP_WORDS[1]}" == "exec" && "$COMP_CWORD" -ge 2 ]] ; then
+  # dc get|put: the same options + their own ones, local paths as files
+  elif [[ ( "${COMP_WORDS[1]}" == "exec" || "${COMP_WORDS[1]}" == "get" || "${COMP_WORDS[1]}" == "put" ) && "$COMP_CWORD" -ge 2 ]] ; then
     if INLIST "$3" "-t -T" ; then
       COMPREPLY=( $(compgen -W "sshd dock dc dcc" -- "$2") )
     elif [[ "$3" == "-g" ]] ; then
@@ -54,7 +55,13 @@ _dc() {
     elif [[ "$3" == "-n" ]] ; then
       COMPREPLY=( $(compgen -W "$( dc-list nodes sshd 2>/dev/null )" -- "$2") )
     elif [[ "$2" == -* ]] ; then
-      COMPREPLY=( $(compgen -W "-t -T -g -n -q -qq --raw --json --dry-run --help" -- "$2") )
+      case "${COMP_WORDS[1]}" in
+        exec) COMPREPLY=( $(compgen -W "-t -T -g -n -q -qq --raw --json --dry-run --help" -- "$2") ) ;;
+        get)  COMPREPLY=( $(compgen -W "-t -T -g -n -q -qq --raw --json --dry-run --full-path --stdout --help" -- "$2") ) ;;
+        put)  COMPREPLY=( $(compgen -W "-t -T -g -n -q -qq --json --dry-run --backup --mode= --owner= -p --mkdir --force --diff --help" -- "$2") ) ;;
+      esac
+    elif [[ "${COMP_WORDS[1]}" == "put" || "${COMP_WORDS[1]}" == "get" ]] ; then
+      COMPREPLY=( $(compgen -f -- "$2") )   # local paths (put: source, get: target dir)
     else
       COMPREPLY=()
     fi
@@ -71,7 +78,7 @@ _dc() {
     COMPREPLY=( $(compgen -W "$list" -- "$2") )
   # dc
   elif [[ "$COMP_CWORD" == "1" ]] ; then
-    list="completion image addapps exec app data ssh-control-reset versions update readme inspect node install vserver batch list manage backup config ls mount umount login"
+    list="completion image addapps exec get put app data ssh-control-reset versions update readme inspect node install vserver batch list manage backup config ls mount umount login"
     # within an app_dir: offer app- and container-commands
     if [[ -f ./${MDE_DC_YAML_FILE:-dc-app.yml} ]] ; then
       list="$list rmup up rm down ps start stop pause unpause pull state disable enable logs cmd supervisor syslog ovw"

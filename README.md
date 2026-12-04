@@ -398,6 +398,8 @@ dc addapps update [-n] [--app=<app> ..] [node ..] # "addapps update" on all acti
 dc addapps ls [--json] [node ..]    # installed applications per node (version, latest in store)
 dc addapps outdated [--json] [node ..] # only the outdated applications per node
 dc exec [options] <cmd> [args..]    # run a command on nodes (type >= sshd) in parallel, see below
+dc get [options] <remote-path> [<dir>]     # fetch a file/dir from nodes to <dir>/<node>/, see below
+dc put [options] <local-path> <remote-path> # copy a file/dir to nodes, see below
 ```
 
 `dc addapps update` runs `addapps refresh` and `addapps update` via ssh on every active node that has addapps installed (or only on the given nodes), in parallel: at most `DC_LS_PARALLEL` nodes at a time (default 16), each limited to `DC_ADDAPPS_TIMEOUT` seconds (default 300). The output of each node is shown as one block (✅ updated / up to date, ❌ failed, ❓ not reached, 🌙 offline intermittent/standby node, ⏰ timeout, ➖ addapps not installed) as soon as the node is done, so outputs do not mix. Which nodes have addapps is taken from the cache of `dc ls nodes` (column `A`), so run `dc ls nodes` first for new nodes. `-n` only lists the nodes. At the end a summary lists the result per node; the exit code is 1 if a node failed, was not reached or timed out. `--app=<app>` (repeatable, since 1.42.1) updates only these applications: after `addapps refresh` it runs `addapps update <app>` for each of them instead of `addapps update` (e.g. `dc addapps update --app=dc-env wg-han-1`).
@@ -457,6 +459,50 @@ The output of each node (stdout and stderr) is shown as one block as soon as the
 { "kind": "exec", "inspected": true, "generated_at": "2026-12-04T11:31:39+01:00", "count": 1,
   "items": [ { "node": "vw", "type": "dcc", "status": "ok", "rc": 0, "duration_s": 0, "cmd": "uptime", "output": " 11:31:39 up 3 days, …\n" } ] }
 ```
+
+#### dc get / dc put (since 1.43.0)
+
+```
+dc get [options] <remote-path> [<local-dir>]      # fetch a file/dir from nodes to <local-dir>/<node>/
+dc put [options] <local-path> <remote-path>       # copy a file/dir to nodes
+```
+
+Both select and run the nodes exactly like `dc exec` (same `-t`/`-T`/`-g`/`-n`, `-q`, `-qq`, `--json`, `--dry-run`, `DC_LS_PARALLEL`, `DC_EXEC_TIMEOUT`, blocks, summary and exit code; the code is shared in `funcs/node_select`). Paths on the node: `~` (quote it: `'~/…'`, else your local shell expands it) and relative paths are resolved in the home of the ssh user. The transfer is `tar` over ssh, so the node only needs `tar` (and `sha256sum` for `put`). Nothing runs with `sudo`: the rights of the ssh user apply.
+
+**`dc get`** stores the path of each node as `<local-dir>/<node>/<name>` (default `<local-dir>`: `./dc-get`), with `--full-path` as `<local-dir>/<node>/<absolute path on the node>`. An older copy of the same path there is replaced. A node where the path does not exist fails with `not found` (rc 3), the others go on. `--stdout` (only for a file) stores nothing and shows the content in the block (with `--raw`: `# <node>@<cluster>: <path>` + content per node, as `dc exec --raw`). Fetched files can hold secrets (`.env`, keys).
+
+```
+dc get -t dcc '~/dc/config/cluster.yml'          # -> ./dc-get/<node>/cluster.yml
+dc get -T dock /etc/docker/daemon.json /tmp/x    # -> /tmp/x/<node>/daemon.json
+dc get --full-path -n vw,arm5 /etc/hosts         # -> ./dc-get/<node>/etc/hosts
+dc get --stdout -n vw /etc/os-release
+```
+
+**`dc put`** uses the target rule of `cp`: if `<remote-path>` is an existing directory on the node or ends with `/`, the source goes inside under its name; otherwise `<remote-path>` is the new name. Each node is checked first (sha256 of the content, plus `--mode`/`--owner`): `new`, `changed` or `unchanged`. Unchanged targets are not written (`--force` writes them anyway). The source is unpacked into a temp directory next to the target and then moved in place, so a target **directory is replaced as a whole** (files that are not in the source are gone). Refused: a top-level directory as target (`/etc`), a symlink as target, a file onto a directory or the other way round, a missing parent directory without `-p`.
+
+| option | |
+|---|---|
+| `--dry-run` | only the check, per node `new`/`changed`/`unchanged`, nothing is written |
+| `--diff` | only for a file: `diff -u` node -> local in the block (with or without `--dry-run`) |
+| `--backup` | copy an existing target to `<target>.dc-bak` first (replaces an older one) |
+| `--mode=<mode>` | `chmod` of the target (only for a file) |
+| `--owner=<user>[:<group>]` | `chown` of the target (recursive for a directory) |
+| `-p`, `--mkdir` | create a missing parent directory |
+| `--force` | also write unchanged targets |
+
+```
+dc put --dry-run --diff -T dock ./daemon.json /etc/docker/daemon.json
+dc put -g home --backup ./motd /etc/motd
+dc put -n vw,arm5 --mode=755 ./check.sh /usr/local/bin/
+dc put -p -t dcc ./templates '~/dc/local/'       # -> ~/dc/local/templates
+```
+
+`--json` prints the envelope with `kind: "get"` resp. `kind: "put"` and per node the fields of `dc exec` (`node`, `type`, `status`, `rc`, `duration_s`) plus:
+
+* `get`: `path` (as given), `target` (local, absolute; `null` with `--stdout` or on error), `bytes`, `output` (messages; with `--stdout` the content)
+* `put`: `source` (local, absolute), `target` (on the node), `change` (`new`, `changed`, `unchanged`, `null` on error), `dry_run`, `forced`, `backup` (path or `null`), `output` (messages and `--diff`)
+
+Tests without a cluster: `bash testing/dc-get-put.test.sh` (fake ssh, every node is a local directory).
 
 ### Apps (inside the app directory, or with `-a <app>`)
 
@@ -754,6 +800,7 @@ bin/dc-ls                 # dc ls nodes|apps  (live inspection, --skip, --json, 
 bin/dc-image              # dc ls images, image update checks
 bin/dc-addapps            # dc addapps update|ls|outdated (addapps on all nodes with addapps)
 bin/dc-exec               # dc exec: run a command on nodes in parallel (type/group/node filter)
+bin/dc-get, bin/dc-put    # dc get / dc put: fetch files from nodes / copy files to nodes (tar over ssh)
 bin/dc-list               # dc list nodes|apps  (plain lists for scripting)
 bin/dc-inspect            # dc inspect runtime|config
 bin/dc-manage             # dc manage: sync/copy apps between nodes, backups
@@ -772,6 +819,7 @@ bin/replace-helper        # dev tool: find/replace strings across a directory tr
 funcs/global              # sourced by all scripts: loads ~/.dc/etc/config, refreshes dc.yml, history log
 funcs/usage_log           # dc-usage.log (dc_log_args, dc_usage_log, function trace)
 funcs/status_funcs        # status column/emoji for dc ls and dc ls images
+funcs/node_select         # node selection, parallel run, blocks/summary/json/raw for dc exec, get, put
 funcs/image_funcs         # image name/tag split (docker rule, registry ports) and local registry check for dc-image
 funcs/app_funcs           # dc app <app> new|check|delete
 funcs/script_funcs        # helpers for timing/error handling in batch scripts
