@@ -45,7 +45,7 @@ _dc() {
     else
       COMPREPLY=( $(compgen -W "-f -n -t --follow --timestamps --since --until --no-color" -- "$2") )
     fi
-  # dc exec [-q|--raw] [--dry-run] [-t|-T <type>] [-g <group>] [-n <node>] <cmd> ..
+  # dc exec [-q|-qq|--raw|--json] [--dry-run] [-t|-T <type>] [-g <group>] [-n <node>] <cmd> ..
   elif [[ "${COMP_WORDS[1]}" == "exec" && "$COMP_CWORD" -ge 2 ]] ; then
     if INLIST "$3" "-t -T" ; then
       COMPREPLY=( $(compgen -W "sshd dock dc dcc" -- "$2") )
@@ -54,7 +54,7 @@ _dc() {
     elif [[ "$3" == "-n" ]] ; then
       COMPREPLY=( $(compgen -W "$( dc-list nodes sshd 2>/dev/null )" -- "$2") )
     elif [[ "$2" == -* ]] ; then
-      COMPREPLY=( $(compgen -W "-t -T -g -n -q --raw --dry-run --help" -- "$2") )
+      COMPREPLY=( $(compgen -W "-t -T -g -n -q -qq --raw --json --dry-run --help" -- "$2") )
     else
       COMPREPLY=()
     fi

@@ -8,6 +8,7 @@
 #
 
 . /opt/dc/funcs/global
+. /opt/dc/funcs/status_funcs
 
 IAM="dc exec"
 
@@ -24,6 +25,8 @@ show_help() {
   echo "     -g, --group=<group>      only nodes with <group> in groups: of node.yml"
   echo "     -n, --node=<n>[,<n>..]   only these nodes (repeatable)"
   echo "     -q, --quiet              no output of successful nodes, only the status line"
+  echo "     -qq                      no output at all, only the exit code"
+  echo "     --json                   json envelope as \"dc ls --json\": one item per node with status, rc, output"
   echo "     --raw                    output for scripts: '# <node>@<cluster>: <cmd>' + unchanged output per node,"
   echo "                              sorted, no icons, no summary; not reached: '💡 <node>: not reached, skipped'"
   echo "     --dry-run                only list the nodes"
@@ -45,6 +48,8 @@ show_help() {
   echo "     $IAM -g home 'df -h /' vw arm5"
   echo "     $IAM -n vw,arm5 'docker ps | wc -l'"
   echo "     $IAM --dry-run -t dcc hostname"
+  echo "     $IAM -qq -t dock 'test -f /etc/foo'   # only the exit code"
+  echo "     $IAM --json -t dcc 'df -h /'"
   echo ""
 }
 
@@ -63,7 +68,7 @@ if [ $# = 0 ] ; then
   exit 0
 fi
 
-opt_type="" opt_type_only="" opt_group="" opt_quiet="" opt_raw="" opt_dry=""
+opt_type="" opt_type_only="" opt_group="" opt_quiet="" opt_raw="" opt_json="" opt_dry=""
 sel_nodes=()
 while [ $# -gt 0 ] ; do
   case "$1" in
@@ -76,8 +81,10 @@ while [ $# -gt 0 ] ; do
     --group=*)     opt_group="${1#--group=}" ; shift ;;
     -n)            [ $# -ge 2 ] || _die "-n needs a node" ; IFS=, read -ra _n <<< "$2" ; sel_nodes+=( "${_n[@]}" ) ; shift 2 ;;
     --node=*)      IFS=, read -ra _n <<< "${1#--node=}" ; sel_nodes+=( "${_n[@]}" ) ; shift ;;
-    -q|--quiet)    opt_quiet="1" ; shift ;;
+    -q|--quiet)    opt_quiet="$(( ${opt_quiet:-0} + 1 ))" ; shift ;;
+    -qq)           opt_quiet="2" ; shift ;;
     --raw)         opt_raw="1" ; shift ;;
+    --json)        opt_json="1" ; shift ;;
     --dry-run)     opt_dry="1" ; shift ;;
     -*)            _die "unknown option '$1' (see $IAM --help)" ;;
     *)             break ;;
@@ -89,7 +96,14 @@ if [ $# = 0 ] ; then
   exit 1
 fi
 [ -n "$opt_type" -a -n "$opt_type_only" ] && _die "-t and -T exclude each other"
-[ -n "$opt_quiet" -a -n "$opt_raw" ] && _die "-q and --raw exclude each other"
+[ "${opt_quiet:-0}" -gt 2 ] && opt_quiet=2
+[ $(( ${opt_quiet:+1} + ${opt_raw:-0} + ${opt_json:-0} )) -gt 1 ] && _die "-q/-qq, --raw and --json exclude each other"
+# output mode: blocks (default), quiet (-q), silent (-qq), raw, json
+mode="blocks"
+[ "$opt_quiet" = "1" ] && mode="quiet"
+[ "$opt_quiet" = "2" ] && mode="silent"
+[ -n "$opt_raw" ]      && mode="raw"
+[ -n "$opt_json" ]     && mode="json"
 [ -n "$opt_type" ]      && _check_type "$opt_type"
 [ -n "$opt_type_only" ] && _check_type "$opt_type_only"
 
@@ -141,7 +155,11 @@ else
 fi
 
 if [ ${#list[@]} = 0 ] ; then
-  echo "$IAM: no node matches" >&2
+  case "$mode" in
+    json)   echo "[]" | dc_json_envelope "exec" true ;;
+    silent) ;;
+    *)      echo "$IAM: no node matches" >&2 ;;
+  esac
   exit 0
 fi
 if [ -n "$opt_dry" ] ; then
@@ -164,15 +182,16 @@ ok=() ; failed=() ; unreachable=() ; timedout=() ; offline=()
 _status() {
   local node="$1" rc
   rc=$( cat "$TMPD/$node.rc" 2>/dev/null )
+  _rc="$rc"
   case "$rc" in
-    0)       _icon="✅" ; _text="ok"                  ; ok+=( "$node" ) ;;
-    124|137) _icon="⏰" ; _text="timeout (${DC_EXEC_TIMEOUT}s)" ; timedout+=( "$node" ) ;;
+    0)       _st="ok"      ; _icon="✅" ; _text="ok"                  ; ok+=( "$node" ) ;;
+    124|137) _st="timeout" ; _icon="⏰" ; _text="timeout (${DC_EXEC_TIMEOUT}s)" ; timedout+=( "$node" ) ;;
     255)     if [ "${N_CONN[$node]}" = "intermittently" -o "${N_STATE[$node]}" = "standby" ] ; then
-               _icon="🌙" ; _text="offline (intermittent/standby)" ; offline+=( "$node" )
+               _st="offline"     ; _icon="🌙" ; _text="offline (intermittent/standby)" ; offline+=( "$node" )
              else
-               _icon="❓" ; _text="not reached (ssh rc=255)"       ; unreachable+=( "$node" )
+               _st="unreachable" ; _icon="❓" ; _text="not reached (ssh rc=255)"       ; unreachable+=( "$node" )
              fi ;;
-    *)       _icon="❌" ; _text="failed (rc=$rc)"     ; failed+=( "$node" ) ;;
+    *)       _st="failed"  ; _icon="❌" ; _text="failed (rc=$rc)"     ; failed+=( "$node" ) ;;
   esac
 }
 
@@ -182,13 +201,13 @@ _print_node() {
   _status "$node"
   _result[$node]="$_icon $_text"
   printf '\n%s %-10s %s  (%ss)\n' "$_icon" "$node" "$_text" "${_dur[$node]}"
-  [ -n "$opt_quiet" -a "$_icon" = "✅" ] && return
+  [ "$mode" = "quiet" -a "$_icon" = "✅" ] && return
   while IFS= read -r l || [ -n "$l" ] ; do
     printf '   │ %s\n' "$l"
   done < "$TMPD/$node.out"
 }
 
-[ -z "$opt_raw" ] && echo "$IAM on ${#list[@]} node(s): ${list[*]}"
+[ "$mode" = "blocks" -o "$mode" = "quiet" ] && echo "$IAM on ${#list[@]} node(s): ${list[*]}"
 _running=0
 for node in "${list[@]}" ; do
   (
@@ -204,17 +223,34 @@ for node in "${list[@]}" ; do
     wait -n -p _done
     _running=$((_running-1))
     n="${_pid_node[$_done]}" ; read -r "_dur[$n]" < "$TMPD/$n.dur"
-    [ -z "$opt_raw" ] && _print_node "$n"
+    [ "$mode" = "blocks" -o "$mode" = "quiet" ] && _print_node "$n"
   fi
 done
 while [ "$_running" -gt 0 ] ; do
   wait -n -p _done
   _running=$((_running-1))
   n="${_pid_node[$_done]}" ; read -r "_dur[$n]" < "$TMPD/$n.dur"
-  [ -z "$opt_raw" ] && _print_node "$n"
+  [ "$mode" = "blocks" -o "$mode" = "quiet" ] && _print_node "$n"
 done
 
-if [ -n "$opt_raw" ] ; then
+if [ "$mode" = "silent" ] ; then
+  for node in "${list[@]}" ; do _status "$node" ; done
+elif [ "$mode" = "json" ] ; then
+  # status first in this shell (result lists for the exit code), the jq loop below runs in a pipe.
+  # one jq per node (the output is read from the file, so it is not limited by the argument size),
+  # then one jq for the envelope (same fields as dc_json_envelope)
+  declare -A J_ST J_RC
+  for node in "${list[@]}" ; do
+    _status "$node" ; J_ST[$node]="$_st" ; J_RC[$node]="$_rc"
+  done
+  for node in "${list[@]}" ; do
+    jq -n --arg node "$node" --arg type "${N_TYPE[$node]}" --arg status "${J_ST[$node]}" --arg rc "${J_RC[$node]}" \
+          --arg dur "$(cat "$TMPD/$node.dur" 2>/dev/null)" --arg cmd "$cmd" --rawfile output "$TMPD/$node.out" \
+       '{node:$node, type:$type, status:$status, rc:($rc|tonumber? // null),
+         duration_s:($dur|tonumber? // null), cmd:$cmd, output:$output}'
+  done | jq -s --arg generated_at "$(date +%Y-%m-%dT%H:%M:%S%:z)" \
+       '{kind:"exec", inspected:true, generated_at:$generated_at, count:length, items:.}'
+elif [ "$mode" = "raw" ] ; then
   # compatible with "dc node -t <type> cmd": header + unchanged output, sorted by node
   for node in "${list[@]}" ; do
     _status "$node"

@@ -423,7 +423,9 @@ dc exec [options] '<cmd with blanks>' [<node> ..]
   -g, --group=<group>      only nodes with <group> in groups: of node.yml
   -n, --node=<n>[,<n>..]   only these nodes (repeatable)
   -q, --quiet              no output of successful nodes, only the status line
+  -qq                      no output at all, only the exit code
   --raw                    output for scripts (see below)
+  --json                   json envelope, one item per node (see below)
   --dry-run                only list the nodes
 ```
 
@@ -443,6 +445,15 @@ dc exec --dry-run -t dcc hostname
 The output of each node (stdout and stderr) is shown as one block as soon as the node is done: ✅ ok, ❌ failed (rc), ❓ not reached, 🌙 offline (`connection.type: intermittently` or `state: standby`, not reached), ⏰ timeout. With `-q` only the status line is shown for successful nodes. At the end a summary lists the result per node. Exit code: 1 if a node failed, was not reached or timed out (🌙 is no error), otherwise 0.
 
 `--raw` prints the same as `dc node -t <type> cmd`, for scripts and parsers: per node a header `# <node>@<cluster>: <cmd>` (without `@<cluster>` if no cluster name is set) followed by the unchanged output, sorted by node, no icons and no summary. Nodes that were not reached are printed as `💡 <node>: not reached, skipped`. Same exit code as without `--raw`.
+
+`-qq` prints nothing at all (also not "no node matches"); only the exit code tells the result. Errors in the options are still printed.
+
+`--json` prints the envelope of `dc ls --json` with `kind: "exec"` and one item per node (in node order): `node`, `type`, `status` (`ok`, `failed`, `timeout`, `unreachable`, `offline`), `rc` (exit code of ssh/the command, 124/137 = timeout, 255 = ssh failed), `duration_s`, `cmd` and `output` (stdout and stderr as one string). Same exit code as without `--json`; if no node matches, `items` is empty. `-q`/`-qq`, `--raw` and `--json` exclude each other.
+
+```json
+{ "kind": "exec", "inspected": true, "generated_at": "2026-12-04T11:31:39+01:00", "count": 1,
+  "items": [ { "node": "vw", "type": "dcc", "status": "ok", "rc": 0, "duration_s": 0, "cmd": "uptime", "output": " 11:31:39 up 3 days, …\n" } ] }
+```
 
 ### Apps (inside the app directory, or with `-a <app>`)
 
