@@ -1,0 +1,51 @@
+# usage log ~/dc/logs/dc-usage.log (TSV), for finding unused commands and functions.
+# sourced by funcs/global and by the few scripts that do not source funcs/global.
+#
+# columns: date  host  cluster  pid  type  name  args
+#   type=script  one line per process at start: name = script, args = arguments (secrets masked)
+#   type=func    one line per function and process (first return): name = function, args = script
+# off with DC_USAGE_LOG=0 (e.g. in ~/.dc/etc/config). written only if the log directory exists.
+# rotated to dc-usage.log.1 above 20 MB (checked once per process chain).
+
+# arguments for the logs, with secret values masked (--secret=KEY=VALUE -> --secret=KEY=***)
+dc_log_args() {
+  local a out=""
+  for a in "$@" ; do
+    [[ "$a" =~ ^(--secret=[^=]*)=(.+)$ && "${BASH_REMATCH[2]}" != "-" ]] && a="${BASH_REMATCH[1]}=***"
+    out="$out $a"
+  done
+  echo "${out# }"
+}
+
+# host, cluster and rotation only once per process chain (exported to the child processes)
+if [ "${DC_USAGE_LOG:-1}" != "0" -a -z "$DC_USAGE_HOST" ] ; then
+  export DC_USAGE_HOST=$( hostname -s 2>/dev/null )
+  export DC_USAGE_CLUSTER=$( sed -n 's/^  name: *//p' "${MDE_DC_CONFIG_DIR:-$HOME/dc/config}/cluster.yml" 2>/dev/null | head -n 1 )
+  _f="${MDE_DC_LOG_DIR:-$HOME/dc/logs}/dc-usage.log"
+  if [ -n "$( find "$_f" -maxdepth 0 -size +20M 2>/dev/null )" ] ; then
+    mv -f "$_f" "$_f.1" 2>/dev/null
+  fi
+  unset _f
+fi
+
+# dc_usage_log <type> <name> [<args>]: append one line (no output, never fails)
+dc_usage_log() {
+  [ "${DC_USAGE_LOG:-1}" = "0" ] && return 0
+  local f="${MDE_DC_LOG_DIR:-$HOME/dc/logs}/dc-usage.log"
+  [ -d "${f%/*}" ] || return 0
+  local a="${3//$'\t'/ }"
+  a="${a//$'\n'/ }"
+  printf '%(%Y-%m-%d %H:%M:%S)T\t%s\t%s\t%s\t%s\t%s\t%s\n' -1 "$DC_USAGE_HOST" "$DC_USAGE_CLUSTER" "$BASHPID" "$1" "$2" "$a" >> "$f" 2>/dev/null
+  return 0
+}
+
+# dc_usage_trace_funcs: log every function once per process when it returns for the first time.
+# RETURN trap (no EXIT trap: scripts set their own), functrace so it is active in functions,
+# subshells and $( ). the return code of the function is kept (tested).
+dc_usage_trace_funcs() {
+  [ "${DC_USAGE_LOG:-1}" = "0" ] && return 0
+  declare -gA _dc_usage_seen
+  _DC_USAGE_SCRIPT="${0##*/}"
+  set -o functrace
+  trap 'case "${FUNCNAME[0]}" in ""|source|dc_usage_*|_dc_usage_*) ;; *) [ -z "${_dc_usage_seen[${FUNCNAME[0]}]}" ] && { _dc_usage_seen[${FUNCNAME[0]}]=1 ; dc_usage_log func "${FUNCNAME[0]}" "$_DC_USAGE_SCRIPT" ; } ;; esac' RETURN
+}

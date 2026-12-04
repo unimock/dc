@@ -58,6 +58,12 @@ while [ "$#" -gt 0 ]; do
 done
 eval set -- $COPT
 
+# "dc ls addapps" was removed in 1.42.0
+if [ "$1" = "addapps" ] ; then
+  echo "dc ls addapps was removed, use: dc addapps ls|outdated [--json] [node ..]" >&2
+  exit 1
+fi
+
 ####################################################################################################################################
 if [ "$1" = "apps" -o "$1" = "p"  ] ; then
   return_code=0

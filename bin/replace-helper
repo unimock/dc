@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -f /opt/dc/funcs/usage_log ] && . /opt/dc/funcs/usage_log && dc_usage_log script "${0##*/}" "$(dc_log_args "$@")"   # dc-usage.log (README: Development notes)
 
 
 

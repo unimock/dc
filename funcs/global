@@ -1,13 +1,6 @@
 
-# arguments for dc-history.log, with secret values masked (--secret=KEY=VALUE -> --secret=KEY=***)
-dc_log_args() {
-  local a out=""
-  for a in "$@" ; do
-    [[ "$a" =~ ^(--secret=[^=]*)=(.+)$ && "${BASH_REMATCH[2]}" != "-" ]] && a="${BASH_REMATCH[1]}=***"
-    out="$out $a"
-  done
-  echo "${out# }"
-}
+# dc_log_args (secrets masked), dc_usage_log, dc_usage_trace_funcs (dc-usage.log)
+. /opt/dc/funcs/usage_log
 
 # trace calls of dc-xxx scripts (also internal ones, with the calling process). Not for scripts that the
 # logging "dc" wrapper started directly ($PPID) or exec'ed ($$): bin/dc has logged that call already.
@@ -21,3 +14,7 @@ if [ "${dc_recursive_call}" != "1" ] ; then
   . ${HOME}/.dc/etc/config
   dc-config refresh >/dev/null
 fi
+
+# usage log for the cleanup analysis (README: Development notes): this script with its arguments, then every function once
+dc_usage_log script "${0##*/}" "$(dc_log_args "$@")"
+dc_usage_trace_funcs

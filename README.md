@@ -169,6 +169,7 @@ dc app web delete --down --volumes real
 ~/dc/batch/<name>.list       # batch job definitions (run by cron via dc batch)
 ~/dc/logs/<name>/            # per-batch job logs + report + trace.jsonl of the last run
 ~/dc/logs/dc-history.log     # log of all dc / dc-* calls
+~/dc/logs/dc-usage.log       # usage log (scripts + functions, TSV), see Development notes
 ```
 
 `~/.dc/var/dc.yml` is rebuilt automatically from `node.yml` and `dc-app.yml` files. To query it, use `dc-yq`:
@@ -393,20 +394,55 @@ dc ssh-control-reset [node ..]      # close stale ssh control masters
 dc addapps update [-n] [node ..]    # "addapps update" on all active nodes with addapps
 dc addapps ls [--json] [node ..]    # installed applications per node (version, latest in store)
 dc addapps outdated [--json] [node ..] # only the outdated applications per node
+dc exec [options] <cmd> [args..]    # run a command on nodes (type >= sshd) in parallel, see below
 ```
 
 `dc addapps update` runs `addapps refresh` and `addapps update` via ssh on every active node that has addapps installed (or only on the given nodes), in parallel: at most `DC_LS_PARALLEL` nodes at a time (default 16), each limited to `DC_ADDAPPS_TIMEOUT` seconds (default 300). The output of each node is shown as one block (✅ updated / up to date, ❌ failed, ❓ not reached, 🌙 offline intermittent/standby node, ⏰ timeout, ➖ addapps not installed) as soon as the node is done, so outputs do not mix. Which nodes have addapps is taken from the cache of `dc ls nodes` (column `A`), so run `dc ls nodes` first for new nodes. `-n` only lists the nodes. At the end a summary lists the result per node; the exit code is 1 if a node failed, was not reached or timed out.
 
 `dc addapps ls` and `dc addapps outdated` show the installed resp. only the outdated applications of the same nodes, read-only: they run `addapps ls --installed|--updatable --latest --json` on all nodes in parallel (`DC_LS_PARALLEL`, `DC_LS_TIMEOUT` default 30 s) and compare with the current addapp store, nothing is installed or refreshed (addapps ≥ 0.17.0). Nodes that were not reached or failed are shown with ❓; nodes with `connection.type: intermittently` or `state: standby` that are not reached are shown with 🌙 (`intermittent`) and are no error (also in `dc addapps update`). Nodes where addapps was removed since the last `dc ls nodes` are shown with ➖ (`missing`), are no error, and their cache entry is set to `missing`, so they are skipped from then on (also in `dc addapps update`; since 1.41.2, before that they were reported as error). `--json` prints the envelope of `dc ls --json` with `kind: "addapps"` and one item per node: `node`, `status` (`ok`, `outdated`, `unknown`, `intermittent`, `missing`, `unreachable`, `error`) and `apps[]` (the items of `addapps ls --json`). Exit code: 1 if a node was not reached or failed, otherwise 254 if updates are available, 255 if a version is unknown, 0 if all are up to date.
 
+The former `dc ls addapps` (only ran `addapps ls` on the manager itself) was removed in 1.42.0; it now fails with a hint to `dc addapps ls`. On the manager itself, run `addapps ls` directly.
+
 `-t <type>` selects all nodes whose `type` in `node.yml` is **at least** `<type>` in the order `ping < sshd < dock < dc < dcc` (`all` = every node). For example, `-t sshd` matches sshd, dock, dc and dcc nodes; `dc list nodes <type>` prints the same list.
 
 * With `-t ping`, commands that need ssh do nothing (💡, exit code 0). Only `state` and `ip` work.
-* `dc node -t <type> cmd <command>` first checks the live state of each node. Nodes that cannot be reached via ssh are skipped with 💡. Each node's output starts with a `# <node>@<cluster>: <command>` header (cluster name from `config/cluster.yml`). The exit code is 1 if the command failed on at least one node.
+* `dc node -t <type> cmd <command>` (superseded by `dc exec`, kept for now) first checks the live state of each node. Nodes that cannot be reached via ssh are skipped with 💡. Each node's output starts with a `# <node>@<cluster>: <command>` header (cluster name from `config/cluster.yml`). The exit code is 1 if the command failed on at least one node.
 
 ```
 dc node -t sshd cmd uptime
 ```
+
+#### dc exec (since 1.42.0)
+
+```
+dc exec [options] <cmd> [args..]
+dc exec [options] '<cmd with blanks>' [<node> ..]
+
+  -t, --type=<type>        only nodes with type >= <type> (sshd < dock < dc < dcc)
+  -T, --type-only=<type>   only nodes with exactly this type
+  -g, --group=<group>      only nodes with <group> in groups: of node.yml
+  -n, --node=<n>[,<n>..]   only these nodes (repeatable)
+  -q, --quiet              no output of successful nodes, only the status line
+  --raw                    output for scripts (see below)
+  --dry-run                only list the nodes
+```
+
+`dc exec` runs a shell command via ssh on all nodes with `state` active or standby and a `type` of at least `sshd`, or only on the nodes selected with `-t`/`-T`/`-g`/`-n`. `dc exec` without arguments (or `--help`) prints the help. The nodes run in parallel (`DC_LS_PARALLEL`, default 16), each limited to `DC_EXEC_TIMEOUT` seconds (default 300). There is no live state check before (unlike `dc node -t … cmd`): ssh is called directly with `ConnectTimeout=5`.
+
+The first word that does not start with `-` ends the options. If it contains a blank (quoted command) and more words follow, these words are nodes; otherwise all remaining words are the command. A quoted one-word command followed by nodes (`dc exec 'uptime' vw`) is therefore read as `uptime vw`; use `-n vw` instead. The command runs in the remote shell, so pipes and redirections must be quoted.
+
+```
+dc exec uptime
+dc exec -q -t dock apt-get update        # dock, dc, dcc
+dc exec -T dock uptime                   # only dock
+dc exec -g home 'df -h /' vw arm5
+dc exec -n vw,arm5 'docker ps | wc -l'
+dc exec --dry-run -t dcc hostname
+```
+
+The output of each node (stdout and stderr) is shown as one block as soon as the node is done: ✅ ok, ❌ failed (rc), ❓ not reached, 🌙 offline (`connection.type: intermittently` or `state: standby`, not reached), ⏰ timeout. With `-q` only the status line is shown for successful nodes. At the end a summary lists the result per node. Exit code: 1 if a node failed, was not reached or timed out (🌙 is no error), otherwise 0.
+
+`--raw` prints the same as `dc node -t <type> cmd`, for scripts and parsers: per node a header `# <node>@<cluster>: <cmd>` (without `@<cluster>` if no cluster name is set) followed by the unchanged output, sorted by node, no icons and no summary. Nodes that were not reached are printed as `💡 <node>: not reached, skipped`. Same exit code as without `--raw`.
 
 ### Apps (inside the app directory, or with `-a <app>`)
 
@@ -702,6 +738,7 @@ bin/dc-config             # dc config / node+app config create|edit|delete; buil
 bin/dc-ls                 # dc ls nodes|apps  (live inspection, --skip, --json, --node=, --app=, --group=; all filter apps too)
 bin/dc-image              # dc ls images, image update checks
 bin/dc-addapps            # dc addapps update|ls|outdated (addapps on all nodes with addapps)
+bin/dc-exec               # dc exec: run a command on nodes in parallel (type/group/node filter)
 bin/dc-list               # dc list nodes|apps  (plain lists for scripting)
 bin/dc-inspect            # dc inspect runtime|config
 bin/dc-manage             # dc manage: sync/copy apps between nodes, backups
@@ -718,6 +755,7 @@ bin/dc-swarm              # experimental, not finished
 bin/dcd                   # copy files listed in ./dcd.list from the app volume to ./dcd.<host>
 bin/replace-helper        # dev tool: find/replace strings across a directory tree
 funcs/global              # sourced by all scripts: loads ~/.dc/etc/config, refreshes dc.yml, history log
+funcs/usage_log           # dc-usage.log (dc_log_args, dc_usage_log, function trace)
 funcs/status_funcs        # status column/emoji for dc ls and dc ls images
 funcs/app_funcs           # dc app <app> new|check|delete
 funcs/script_funcs        # helpers for timing/error handling in batch scripts
@@ -739,4 +777,7 @@ AGENTS.md                 # instructions for AI agents (non-interactive recipes,
 * Migrations for existing installations are kept in `updates/<version>.sh` (template: `updates/example.sh`). `dc install` runs each one once.
 * Version numbering `x.y.z` is kept in `VERSION`.
 * All `dc` / `dc-*` calls are logged to `~/dc/logs/dc-history.log`.
+* Since 1.42.0 `~/dc/logs/dc-usage.log` additionally records which scripts and bash functions are really used, to find unused code (temporary, will be removed again after the cleanup). It is on by default; `DC_USAGE_LOG=0` in `~/.dc/etc/config` turns it off. It is only written if the log directory exists and is rotated to `dc-usage.log.1` above 20 MB. One tab-separated line per entry: `date host cluster pid type name args`:
+  * `type` `script`: one line per process at its start, also for internal calls (`name` = script, `args` = arguments, secrets masked as in `dc-history.log`). Covers all scripts that source `funcs/global`, plus `dc-install`, `dc-rdc`, `dcd`, `replace-helper`, `dc-ssh-control-reset` and `dc store`. Not logged: `dc-yq` (called very often) and `dc-md-exec` (also shipped standalone).
+  * `type` `func`: one line per function and process, when it returns for the first time (`name` = function, `args` = script). Done with a `RETURN` trap and `set -o functrace` in `funcs/global`; the return code of the function is not changed. Scripts must not set their own `RETURN` trap.
 * `dc batch run|debug` writes one JSON line per step and run to `~/dc/logs/<name>/trace.jsonl` (no commands, no output).

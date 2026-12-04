@@ -7,6 +7,7 @@
 # deliberately does not source funcs/global (no config refresh), so it can be
 # called from dc-config, dc-install updates, ...
 #
+[ -f /opt/dc/funcs/usage_log ] && . /opt/dc/funcs/usage_log && dc_usage_log script "${0##*/}" "$(dc_log_args "$@")"   # dc-usage.log (README: Development notes)
 CONTROL_DIR=$HOME/.dc/var/ssh/control
 
 dry_run=""
