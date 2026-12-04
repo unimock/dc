@@ -32,7 +32,8 @@ show_help() {
   echo "   (run \"dc ls nodes\" first if a node is missing). update: exit 1 if a node failed or was"
   echo "   not reached. ls/outdated: exit 1 node not reached/error, else 254 updates available,"
   echo "   255 version unknown, 0 all up to date. nodes with connection.type intermittently or"
-  echo "   state standby that are not reached are \"intermittent\" (🌙) and no error."
+  echo "   state standby that are not reached are \"intermittent\" (🌙) and no error. nodes where"
+  echo "   addapps was removed are \"missing\" (➖), no error, and the cache is set to missing."
   echo ""
 }
 
@@ -85,6 +86,12 @@ while read -r _n ; do
   [ -n "$_n" ] && _offline_ok[$_n]=1
 done < <( dc-yq '(.nodes.* | select(.connection.type == "intermittently" or .state == "standby") | path ) [-1]' ${MDE_DC_YAML} )
 
+# _cache_missing <node>: addapps was removed on the node -> cache of "dc ls nodes" says "missing",
+# so the node is no longer taken until addapps is installed again (and seen by dc ls nodes)
+_cache_missing() {
+  [ -f "$HOST_DATA_DIR/$1" ] && sed -i 's/^insp_addapps=.*$/insp_addapps="missing"/' "$HOST_DATA_DIR/$1"
+}
+
 if [ ${#list[@]} = 0 ] ; then
   if [ "$opt_json" = "1" ] ; then
     echo "[]" | dc_json_envelope "addapps" true
@@ -109,7 +116,7 @@ if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
   _running=0
   for node in "${list[@]}" ; do
     timeout -k 2 "$DC_LS_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout=3 "$node" \
-      "addapps ls $filter --latest --json 2>/dev/null ; echo RC=\$?" </dev/null > "$TMPD/$node" 2>/dev/null &
+      "command -v addapps >/dev/null 2>&1 || { echo ADDAPPS=missing ; exit 0 ; } ; addapps ls $filter --latest --json 2>/dev/null ; echo RC=\$?" </dev/null > "$TMPD/$node" 2>/dev/null &
     _running=$((_running+1))
     if [ "$_running" -ge "$DC_LS_PARALLEL" ] ; then
       wait -n
@@ -125,6 +132,12 @@ if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
     out=$( cat "$TMPD/$node" )
     rc="" ; [[ "$out" =~ (^|$'\n')RC=([0-9]+)$ ]] && rc="${BASH_REMATCH[2]}"
     json="${out%RC=*}"
+    if [[ "$out" =~ (^|$'\n')ADDAPPS=missing($|$'\n') ]] ; then
+      # addapps removed since the last "dc ls nodes": no error, update the cache
+      records+=( "${node}${FS}missing${FS}[]" )
+      _cache_missing "$node"
+      continue
+    fi
     case "$rc" in
       "")  status="unreachable" ; json="[]" ; [ -n "${_offline_ok[$node]}" ] && status="intermittent" ;;
       0)   status="ok" ;;
@@ -157,6 +170,8 @@ if [ "$CMD" = "ls" -o "$CMD" = "outdated" ] ; then
       split("\t") as $r
       | if ($r[1] == "intermittent") then
           [ "🌙", $r[0], "(offline)", "", "" ]
+        elif ($r[1] == "missing") then
+          [ "➖", $r[0], "(not installed)", "", "" ]
         elif ($r[1] == "unreachable" or $r[1] == "error") then
           [ "❓", $r[0], ("(" + (if $r[1] == "error" then "addapps error" else "not reached" end) + ")"), "", "" ]
         else
@@ -188,13 +203,16 @@ DC_LS_PARALLEL=${DC_LS_PARALLEL:-16}
 DC_ADDAPPS_TIMEOUT=${DC_ADDAPPS_TIMEOUT:-300}
 
 declare -A _pid_node _result _dur
-ok=() ; failed=() ; unreachable=() ; timedout=() ; offline=()
+ok=() ; failed=() ; unreachable=() ; timedout=() ; offline=() ; missing=()
 
 # _print_node <node>: one block per node: status line + indented output
 _print_node() {
   local node="$1" rc icon text l n=0
   rc=$( cat "$TMPD/$node.rc" 2>/dev/null )
+  [ "$rc" = "0" ] && grep -qx 'ADDAPPS=missing' "$TMPD/$node.out" && rc="missing"
   case "$rc" in
+    missing) icon="➖" ; text="addapps not installed (removed, cache updated)" ; missing+=( "$node" )
+             _cache_missing "$node" ; : > "$TMPD/$node.out" ;;
     0)       icon="✅" ; text="ok"                         ; ok+=( "$node" ) ;;
     124|137) icon="⏰" ; text="timeout (${DC_ADDAPPS_TIMEOUT}s)" ; timedout+=( "$node" ) ;;
     255)     if [ -n "${_offline_ok[$node]}" ] ; then
@@ -228,7 +246,7 @@ for node in "${list[@]}" ; do
     s=$SECONDS
     # refresh first: "addapps update" uses the store list of the installed addapps
     timeout -k 5 "$DC_ADDAPPS_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout=5 "$node" \
-        'T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60" ; $T addapps refresh >/dev/null 2>&1 ; addapps update' \
+        'command -v addapps >/dev/null 2>&1 || { echo ADDAPPS=missing ; exit 0 ; } ; T="" ; command -v timeout >/dev/null 2>&1 && T="timeout 60" ; $T addapps refresh >/dev/null 2>&1 ; addapps update' \
         </dev/null > "$TMPD/$node.out" 2>&1
     echo "$?" > "$TMPD/$node.rc"
     echo "$(( SECONDS - s ))" > "$TMPD/$node.dur"
@@ -258,6 +276,7 @@ printf '  ok: %s' "${#ok[@]}"
 [ ${#unreachable[@]} -gt 0 ] && printf ', not reached: %s' "${#unreachable[@]}"
 [ ${#timedout[@]} -gt 0 ]    && printf ', timeout: %s' "${#timedout[@]}"
 [ ${#offline[@]} -gt 0 ]     && printf ', offline (intermittent): %s' "${#offline[@]}"
+[ ${#missing[@]} -gt 0 ]     && printf ', addapps not installed: %s' "${#missing[@]}"
 echo ""
 [ ${#failed[@]} -gt 0 -o ${#unreachable[@]} -gt 0 -o ${#timedout[@]} -gt 0 ] && exit 1
 exit 0
