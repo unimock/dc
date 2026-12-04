@@ -1,0 +1,50 @@
+#!/bin/bash
+#
+# image reference helpers for dc ls images / dc image update (bin/dc-image).
+# Same rule as imgtag in bin/dc-ls (jq, dc ls apps --json "tag"): keep both in sync.
+# Tests: testing/image_funcs.test.sh
+#
+
+#
+# dc_image_split <ref>: split an image reference into name and tag (docker rule).
+# Sets DC_IMG_NAME and DC_IMG_TAG (no output, no fork):
+#   * a digest ("@sha256:...") is cut off first and becomes the tag ("sha256:...")
+#   * otherwise the tag is the part after the last ":", but only if it holds no "/"
+#     (else that ":" is a registry port), else the tag is "latest"
+#
+#   127.0.0.1:5000/sites/x:1.0.7  -> 127.0.0.1:5000/sites/x  1.0.7
+#   127.0.0.1:5000/sites/x        -> 127.0.0.1:5000/sites/x  latest
+#   traefik:v3.7.20               -> traefik                 v3.7.20
+#   x@sha256:abc                  -> x                       sha256:abc
+#
+dc_image_split() {
+  local ref="$1" last
+  if [[ "$ref" == *@* ]] ; then
+    DC_IMG_NAME="${ref%%@*}"
+    DC_IMG_TAG="${ref#*@}"
+    # name:tag@digest -> drop the tag from the name, the digest wins
+    last="${DC_IMG_NAME##*:}"
+    if [[ "$DC_IMG_NAME" == *:* && "$last" != */* ]] ; then
+      DC_IMG_NAME="${DC_IMG_NAME%:*}"
+    fi
+    return 0
+  fi
+  last="${ref##*:}"
+  if [[ "$ref" == *:* && "$last" != */* ]] ; then
+    DC_IMG_NAME="${ref%:*}"
+    DC_IMG_TAG="$last"
+  else
+    DC_IMG_NAME="$ref"
+    DC_IMG_TAG="latest"
+  fi
+  return 0
+}
+
+#
+# dc_image_local_registry <name>: exit 0 if the image comes from a registry on the
+# node itself (127.0.0.1:<port>/... or localhost:<port>/...), i.e. an own build
+# that is not expected in the remote image list.
+#
+dc_image_local_registry() {
+  [[ "$1" == 127.0.0.1:*/* || "$1" == 127.0.0.1/* || "$1" == localhost:*/* || "$1" == localhost/* ]]
+}

@@ -315,7 +315,8 @@ REMOTE
     printf '%s\n' "${json_rows[@]}" | jq -R -s '
       def numornull: if test("^[0-9]+$") then tonumber else null end;
       # tag of an image ref: after "@" (digest), else after the last ":" unless
-      # that part contains "/" (registry port like reg:5000/img), else "latest"
+      # that part contains "/" (registry port like reg:5000/img), else "latest".
+      # same rule as dc_image_split in funcs/image_funcs (dc ls images): keep in sync
       def imgtag: if test("@") then sub("^[^@]*@"; "")
                   else (split(":") | if length > 1 and (.[-1] | test("/") | not) then .[-1] else "latest" end) end;
       [ split("\n")[] | select(length>0) | split("\u001f") ]

@@ -2,6 +2,7 @@
 
 . /opt/dc/funcs/global
 . /opt/dc/funcs/status_funcs
+. /opt/dc/funcs/image_funcs
 
 IAM=`basename $0`
 
@@ -107,12 +108,15 @@ if [ "$1" = "ls" ] ; then
     [ -z "$app" ] && continue
     apps[$idx]="$app"
     nodes[$idx]="$hnode"
-    img_name[$idx]=${image%:*}
-    img_ver[$idx]=${image#*:}
+    # name/tag by the docker rule (funcs/image_funcs), also for registry ports
+    dc_image_split "$image"
+    img_name[$idx]=$DC_IMG_NAME
+    img_ver[$idx]=$DC_IMG_TAG
     state[$idx]=" "
     for u in $update_list ; do
-      u_name=${u%:*}
-      u_ver[$idx]=${u#*:}
+      dc_image_split "$u"
+      u_name=$DC_IMG_NAME
+      u_ver[$idx]=$DC_IMG_TAG
       if [ "${u_name}" = "${img_name[$idx]}" ] ; then
         if [ "${u_ver[$idx]}" = "${img_ver[$idx]}" ] ; then
           state[$idx]="o"
@@ -146,6 +150,8 @@ if [ "$1" = "ls" ] ; then
   json_rows=()
   for (( idx=0; idx < ${#state[@]}; idx++ )) ; do
     jstatus="unmanaged" ; jreason="not_in_image_list"
+    # own images from a registry on the node itself are not expected in the list
+    dc_image_local_registry "${img_name[$idx]}" && jreason="local_registry"
     new_version="                    "
     new_ver=""
     if [ "$opt_inspect" != "1" ] ; then
@@ -232,12 +238,13 @@ if [ "${1}" = "update" ] ; then
     echo "error: downloading image <${image}>!!!"
     exit 1
   fi
-  name=${image%:*}
-  version=${image#*:}
+  dc_image_split "$image"
+  name=$DC_IMG_NAME
   services=$(dc-yq '(.services.* | path )[-1]' $yaml_file )
   for s in $services ; do
     current_image=$( dc-yq '.services.'$s'.image' $yaml_file )
-    if [[ $current_image == "${name}:"* ]] ; then
+    dc_image_split "$current_image"
+    if [ "$DC_IMG_NAME" = "$name" ] ; then
        dc-yq -i '.services.'$s'.image = "'${image}'"' $yaml_file 
     fi
   done

@@ -356,7 +356,10 @@ Column `A` shows the state of [addapps](https://mde.gate-7.de/addapps/addapps) o
 | ✅ | `ok` | `current` | version matches the remote image list | 0 |
 | ☑ | `outdated` | `newer_available` | remote image list has another version (column "new version") | 254 |
 | ⬜ | `unmanaged` | `not_in_image_list` | image is not in the remote image list | 0 |
+| ⬜ | `unmanaged` | `local_registry` | not in the list, but from a registry on the node itself (`127.0.0.1[:port]/…`, `localhost[:port]/…`), i.e. an own build | 0 |
 | ☐ | `unchecked` | `not_inspected` | no remote update check (`--skip`) | 0 |
+
+Image name and version are split by the docker rule: the version is the part after the last `:` unless it contains a `/` (then that `:` is a registry port, e.g. `127.0.0.1:5000/sites/x:1.0.7` -> `127.0.0.1:5000/sites/x` + `1.0.7`), without a tag it is `latest`, a digest (`@sha256:…`) becomes the version. `dc ls apps --json` (`tag`) uses the same rule.
 
 `dc ls images --cmds` prints no table, only one line `dc image update <app> <image:version>` per outdated image (deduplicated per app), and nothing if all images are current. The exit code is 0, or 1 on errors (e.g. the image list cannot be fetched); `--cmds` cannot be combined with `--skip` or `--json`. Meant for scripts that collect the update commands of several nodes, e.g. `ssh <node> dc ls images --cmds`.
 
@@ -727,6 +730,7 @@ So custom check scripts only need to `exit 254/255` to show up as updates or war
 * [examples/dc-tests@kvm.md](./examples/dc-tests@kvm.md) – creates a VM, installs dc on it, deploys and tests an app, then deletes everything.
 * [examples/backup-remote-luks.md](./examples/backup-remote-luks.md) – prepares a LUKS encrypted disk on a remote node for `dc backup remote`, or another volume for a further backup host on the same disk (step by step, copy and paste).
 * `testing/` – the same as plain scripts for KVM and Hetzner Cloud.
+* `testing/image_funcs.test.sh` – unit tests for the image name/tag split (`funcs/image_funcs`), run with `bash testing/image_funcs.test.sh` (no dc installation needed).
 
 `dc-md-exec` runs the code blocks of such Markdown files section by section:
 
@@ -768,6 +772,7 @@ bin/replace-helper        # dev tool: find/replace strings across a directory tr
 funcs/global              # sourced by all scripts: loads ~/.dc/etc/config, refreshes dc.yml, history log
 funcs/usage_log           # dc-usage.log (dc_log_args, dc_usage_log, function trace)
 funcs/status_funcs        # status column/emoji for dc ls and dc ls images
+funcs/image_funcs         # image name/tag split (docker rule, registry ports) and local registry check for dc-image
 funcs/app_funcs           # dc app <app> new|check|delete
 funcs/script_funcs        # helpers for timing/error handling in batch scripts
 funcs/backup_funcs        # backup.yml access (paths, plan, pause apps) for dc-backup and config check
