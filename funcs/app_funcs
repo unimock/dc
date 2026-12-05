@@ -86,7 +86,7 @@ usage: dc app <app> new --node=<node> --image=<image[:tag]> [options]
   --service=<svc>                 main service name (default: <app>)
   --dir=<path>                    app directory (default: ${MDE_DC_APP_DIR}/<app>; relative to ${MDE_DC_APP_DIR})
   --desc=<text>                   desc in ${MDE_DC_YAML_FILE} (default: <app>)
-  --group=<group>                 group in ${MDE_DC_YAML_FILE}
+  --group=<group>[,<group>…]      group list in ${MDE_DC_YAML_FILE} (comma separated)
   --port=<[ip:]host:ctr[/udp]>    publish a port (repeatable, default: none)
   --traefik=<fqdn>[:<ctr-port>]   route https://<fqdn> to the main service (default ctr-port 80, not with --port)
   --traefik-net=<net>             traefik network (default: traefik.net in node.yml, else traefik_default)
@@ -247,7 +247,7 @@ dc_app_new() {
   fi
   D="$desc" G="$group" L="$login_user" B="$backup" R="$run_level" dc-yq -i '
       .app.desc = strenv(D) | .app.backup = strenv(B) | .app.run_level = env(R)
-      | (select(strenv(G) != "") | .app.group = strenv(G)) // .
+      | (select(strenv(G) != "") | .app.group = (strenv(G) | split(",") | map(select(. != "")))) // .
       | (select(strenv(L) != "") | .app.login_user = (strenv(L) | . style="double")) // .' "$tmp/dc-app.yml" || { rm -rf "$tmp" ; return 1 ; }
 
   local cf="$tmp/docker-compose.yml"
@@ -432,6 +432,10 @@ dc_app_check() {
   backup=$( _dc_app_yq "$app" '.apps[strenv(APP)].dc.backup // "none"' )
   [[ "$backup" == "none" || "$backup" == "pause" ]] || _ac error "" backup "invalid <backup: $backup> in $cfg (none|pause)"
   login_user=$( _dc_app_yq "$app" '.apps[strenv(APP)].dc.login_user // ""' )
+  # group must be a list; dc.yml turns a string into a list (dc config refresh), but the file should be fixed
+  if [ "$( dc-yq '.app.group | tag' "$cfg" 2>/dev/null )" = "!!str" ] ; then
+    _ac hint "" group "group is a string in $cfg, should be a list: dc-yq -i '.app.group |= (split(\",\") | map(select(. != \"\")))' $cfg"
+  fi
   if [ -n "$login_user" ] && ! [[ "$login_user" =~ ^[0-9]+(:[0-9]+)?$ ]] ; then
     _ac hint "" login_user "login_user <$login_user> not numeric: no chown of new volume dirs"
   fi

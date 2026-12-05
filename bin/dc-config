@@ -194,6 +194,12 @@ _config_refresh()
       echo "    compose:"                                                         >> ${MDE_DC_YAML}
       sed -e "s/^/      /g" $app_dir/${relPath}/compose.yml                       >> ${MDE_DC_YAML}
     done
+    # group (dc-app.yml) and groups (node.yml) are lists; a string ("group: infra" or "a,b") becomes a list here,
+    # so that dc ls / dc list / completion / --group filters work for every app ("dc app check" gives a hint)
+    dc-yq -i 'with(select(.apps | tag == "!!map");
+                (.apps[] | select(.dc.group | tag == "!!str") | .dc.group) |= (split(",") | map(select(. != ""))))
+            | with(select(.nodes | tag == "!!map");
+                (.nodes[] | select(.groups | tag == "!!str") | .groups) |= (split(",") | map(select(. != ""))))' ${MDE_DC_YAML}
   fi
 }
 

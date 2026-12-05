@@ -28,7 +28,7 @@ Current version: see [VERSION](./VERSION) or `dc versions`.
 | **manager** | The host where `dc` is installed. It holds all node and app definitions and the ssh key used to reach the nodes. |
 | **node**    | A host that `dc` can reach over ssh. It is defined by `~/dc/nodes/<node>/node.yml`. A manager can also be a node of itself. |
 | **app**     | A docker compose stack. It is defined by a directory under `~/dc/apps/` that contains `dc-app.yml`, `docker-compose.yml` and `.env`. **App names must be unique across the whole cluster.** |
-| **group**   | A free-form label on nodes or apps (`groups:` in `node.yml`, `group:` in `dc-app.yml`). Use it to filter (`dc ls --group=...`, `dc list apps -g ...`, `dc manage sync_group ...`). |
+| **group**   | A free-form label on nodes or apps (`groups:` in `node.yml`, `group:` in `dc-app.yml`, both lists; a plain string such as `group: infra` or `a,b` is read as a list, `dc app <app> check` gives a hint). Use it to filter (`dc ls --group=...`, `dc list apps -g ...`, `dc manage sync_group ...`). |
 | **batch**   | A named list of jobs (`~/dc/batch/<name>.list`) run by `dc batch <name> run`, with a result report by mail. This is the scheduling mechanism of `dc`, triggered by cron via `~/dc/config/crontab`. |
 | **vserver** | An optional virtual machine (local/remote KVM or Hetzner Cloud) that is assigned to a node definition and can be created, rebuilt and deleted through `dc`. |
 
@@ -558,7 +558,7 @@ dc app <app> delete [--down] [--volumes] [--keep-config] [real]  # delete the ap
 | `--service=<svc>` | `<app>` | main service and `main_service` |
 | `--dir=<path>` | `~/dc/apps/<app>` | app directory; a relative path is relative to `${MDE_DC_APP_DIR}`, the directory must be below it |
 | `--desc=<text>` | `<app>` | `desc` |
-| `--group=<group>` | empty | `group` |
+| `--group=<group>[,<group>…]` | empty | `group` as a list (comma separated: `--group=a,b` -> `group: [a, b]`) |
 | `--port=<[ip:]host:ctr[/udp]>` | no port | published port (repeatable) |
 | `--traefik=<fqdn>[:<ctr-port>]` | – | traefik labels + network, `DC_ENV_TRAEFIK_*` in `.env` (ctr-port default 80); not together with `--port` |
 | `--traefik-net=<net>` | `traefik.net` in `node.yml`, else `traefik_default` | external traefik network (`DC_ENV_TRAEFIK_NET`) |
