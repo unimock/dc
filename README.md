@@ -454,7 +454,7 @@ The output of each node (stdout and stderr) is shown as one block as soon as the
 
 `-qq` prints nothing at all (also not "no node matches"); only the exit code tells the result. Errors in the options are still printed.
 
-`--json` prints the envelope of `dc ls --json` with `kind: "exec"` and one item per node (in node order): `node`, `type`, `status` (`ok`, `failed`, `timeout`, `unreachable`, `offline`), `rc` (exit code of ssh/the command, 124/137 = timeout, 255 = ssh failed), `duration_s`, `cmd` and `output` (stdout and stderr as one string). Same exit code as without `--json`; if no node matches, `items` is empty. `-q`/`-qq`, `--raw` and `--json` exclude each other.
+`--json` prints the envelope of `dc ls --json` with `kind: "exec"` and one item per node (in node order): `node`, `type`, `status` (`ok`, `failed`, `timeout`, `unreachable`, `offline`), `rc` (exit code of ssh/the command, 124/137 = timeout, 255 = ssh failed or the command exited with 255: since 1.44.2 a second, empty ssh call tells them apart, a reachable node is `failed` with its output, e.g. `dc ls nodes` with a warning), `duration_s`, `cmd` and `output` (stdout and stderr as one string). Same exit code as without `--json`; if no node matches, `items` is empty. `-q`/`-qq`, `--raw` and `--json` exclude each other.
 
 ```json
 { "kind": "exec", "inspected": true, "generated_at": "2026-12-04T11:31:39+01:00", "count": 1,

@@ -133,9 +133,19 @@ ns_empty() {
   exit 0
 }
 
-# ns_ssh <node> <remote command>: ssh with batch mode, connect timeout and the node timeout
+# ns_ssh <node> <remote command>: ssh with batch mode, connect timeout and the node timeout.
+# ssh exits with 255 on its own errors, but also passes a remote exit code 255 through (e.g. "dc ls nodes"
+# with a warning). On 255 a second, empty ssh call tells them apart: node reachable -> marker
+# $NS_TMPD/<node>.remote255, so that _status reports the node as failed (rc=255), not as not reached.
 ns_ssh() {
+  local rc
   timeout -k 5 "$DC_EXEC_TIMEOUT" ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" "$2"
+  rc=$?
+  if [ "$rc" = 255 ] && [ -n "$NS_TMPD" ] \
+     && timeout -k 5 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" true </dev/null >/dev/null 2>&1 ; then
+    : > "$NS_TMPD/$1.remote255"
+  fi
+  return $rc
 }
 
 # _status <node>: sets _st/_icon/_text/_rc and sorts the node into the result lists
@@ -147,7 +157,9 @@ _status() {
     0)       _st="ok"      ; _icon="✅" ; _text="ok"                  ; ok+=( "$node" )
              declare -F ns_ok_text >/dev/null && _text=$( ns_ok_text "$node" ) ;;
     124|137) _st="timeout" ; _icon="⏰" ; _text="timeout (${DC_EXEC_TIMEOUT}s)" ; timedout+=( "$node" ) ;;
-    255)     if [ "${N_CONN[$node]}" = "intermittently" -o "${N_STATE[$node]}" = "standby" ] ; then
+    255)     if [ -e "$NS_TMPD/$node.remote255" ] ; then
+               _st="failed"      ; _icon="❌" ; _text="failed (rc=255 from the command)" ; failed+=( "$node" )
+             elif [ "${N_CONN[$node]}" = "intermittently" -o "${N_STATE[$node]}" = "standby" ] ; then
                _st="offline"     ; _icon="🌙" ; _text="offline (intermittent/standby)" ; offline+=( "$node" )
              else
                _st="unreachable" ; _icon="❓" ; _text="not reached (ssh rc=255)"       ; unreachable+=( "$node" )

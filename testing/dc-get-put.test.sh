@@ -53,6 +53,12 @@ t   "exec raw"                  0 run dc-exec --raw -T dock 'echo r'
 has "exec raw header"           "# n2@test: echo r"
 t   "exec -qq failed"           1 run dc-exec -qq -n n1 false
 t   "exec ping node refused"    1 run dc-exec -n p1 echo
+# exit code 255 of the command (e.g. "dc ls nodes" with a warning) is not "not reached" (1.44.2)
+t   "exec rc 255 of the command" 1 run dc-exec --raw -n n1,down 'echo warn-json ; exit 255'
+has "exec rc 255: output kept"  "warn-json"
+has "exec rc 255: down skipped" "💡 down: not reached, skipped"
+t   "exec rc 255 json"          1 run dc-exec --json -n n1,down 'exit 255'
+jqt "exec rc 255 json status"   '.items[0].status=="failed" and .items[0].rc==255 and .items[1].status=="unreachable"'
 
 # --- dc get
 mkdir -p "$W/nodes/n1/conf/sub" "$W/nodes/n2/conf"
