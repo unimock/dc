@@ -2,7 +2,7 @@
 . /opt/dc/funcs/global
 . /opt/dc/funcs/script_funcs
 
-DISK_USAGE_LIMIT=98 # error if >95%
+DISK_USAGE_LIMIT=98 # error if >= 98% (disk usage of ${MDE_DC_VOL}, on nodes without it of /)
 
 CURROPT=""
 while [ "$#" -gt 0 ]; do
@@ -75,11 +75,13 @@ for node in $nodes ; do
     if [ $node_up = 1 ] ; then
       os=$( dc -n  $node ssh "lsb_release -s -r" )
       echo "  os: $os"
-      proc=$( dc -n  $node ssh df ${MDE_DC_VOL} | grep "^/" | awk -F" " '{ print $5 }' )
+      # disk usage of ${MDE_DC_VOL}, on nodes without it of / (df -P: one line per filesystem, no wrapping)
+      read -r proc chk < <( dc -n  $node ssh "d=${MDE_DC_VOL} ; [ -d \$d ] || d=/ ; df -P \$d | awk -v d=\$d 'NR==2 { print \$5, d }'" 2>/dev/null )
       size=${proc%\%}
       size_text=""
+      [ -n "$proc" ] && [ "$chk" != "${MDE_DC_VOL}" ] && size_text=" # $chk (no ${MDE_DC_VOL})"
       if [[ "$size" =~ ^[0-9]+$ ]] && [ "${size}" -ge "${DISK_USAGE_LIMIT}" ] ; then
-        size_text=" # disk_usage>${DISK_USAGE_LIMIT} warning!!!"
+        size_text="$size_text # disk_usage>${DISK_USAGE_LIMIT} warning!!!"
         error_list="$error_list $node:disk_size=$proc"
         node_error_marker=1
         error=1
