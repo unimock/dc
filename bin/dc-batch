@@ -16,12 +16,17 @@ fi
 
 JOB_NAME="$1" ; shift
 CMD="$1" ; shift
+# logs of the last run: ~/dc/logs/batch/<batch>/ (job logs <job>.log, stderr only <job>.err, body, report),
+# trace next to it: ~/dc/logs/batch/<batch>-trace.jsonl (until 1.43: ~/dc/logs/<batch>/trace.jsonl, see updates/1.44.0.sh)
+LOG_BASE=${MDE_DC_LOG_DIR}/batch
+LOGD=${LOG_BASE}/$JOB_NAME
+TRACE=${LOG_BASE}/$JOB_NAME-trace.jsonl
 ############################################################
 # delete
 ############################################################
 if [ "$CMD" = "delete" ] ; then
-  rm -Rf ${MDE_DC_LOG_DIR}/$JOB_NAME
-  echo "remove ${MDE_DC_LOG_DIR}/$JOB_NAME"
+  rm -Rf $LOGD $TRACE
+  echo "remove $LOGD $TRACE"
   rm -fv ${MDE_DC_BATCH_DIR}/$JOB_NAME.list
   exit 0
 fi
@@ -31,7 +36,7 @@ fi
 ############################################################
 if [ "$CMD" = "create" ] ; then
   mkdir -p ${MDE_DC_BATCH_DIR}
-  mkdir -p ${MDE_DC_LOG_DIR}/$JOB_NAME
+  mkdir -p $LOGD
   if [ ! -f  ${MDE_DC_BATCH_DIR}/$JOB_NAME.list ] ; then
     cat <<EOF >${MDE_DC_BATCH_DIR}/$JOB_NAME.list
 ##################################################################################
@@ -63,10 +68,9 @@ fi
 
 send_emails=0
 ############################################################
-# trace: one JSON line per step and per run in <log-dir>/<batch>/trace.jsonl
-# (only names, times, return codes; no commands, no output), new on each start
+# trace: one JSON line at the start, per step and per run in <log-dir>/batch/<batch>-trace.jsonl
+# (only names, times, return codes, number of stderr lines; no commands, no output), new on each start
 ############################################################
-TRACE=${MDE_DC_LOG_DIR}/$JOB_NAME/trace.jsonl
 json_str() { # $1 -> JSON string
   local s=$1
   s=${s//\\/\\\\} ; s=${s//\"/\\\"} ; s=${s//$'\t'/\\t} ; s=${s//$'\n'/\\n} ; s=${s//$'\r'/\\r}
@@ -77,22 +81,36 @@ rc_result() { # rc -> OK|UPDATES|WARNING|ERROR
   case "$1" in 0) echo OK ;; 254) echo UPDATES ;; 255) echo WARNING ;; *) echo ERROR ;; esac
 }
 iso() { date --date @$1 +%Y-%m-%dT%H:%M:%S%:z ; }
-# trace_step <type> <name> <timeout> <step> <t_start> <t_end> <rc>
+# trace_step <type> <name> <timeout> <step> <t_start> <t_end> <rc> <err_lines|null>
 trace_step() {
-  printf '{"run":%s,"batch":%s,"mode":%s,"host":%s,"cluster":%s,"step":%s,"type":%s,"name":%s,"timeout":%s,"start":"%s","end":"%s","duration_s":%s,"rc":%s,"result":"%s"}\n' \
+  printf '{"run":%s,"batch":%s,"mode":%s,"host":%s,"cluster":%s,"step":%s,"type":%s,"name":%s,"timeout":%s,"start":"%s","end":"%s","duration_s":%s,"rc":%s,"result":"%s","err_lines":%s}\n' \
     "$(json_str "$RUN_ID")" "$(json_str "$JOB_NAME")" "$(json_str "$CMD")" "$(json_str "$(hostname)")" "$(json_str "$cluster_name")" \
-    "$4" "$(json_str "$1")" "$2" "$3" "$(iso $5)" "$(iso $6)" "$(( $6 - $5 ))" "$7" "$(rc_result $7)" >> "$TRACE"
+    "$4" "$(json_str "$1")" "$2" "$3" "$(iso $5)" "$(iso $6)" "$(( $6 - $5 ))" "$7" "$(rc_result $7)" "$8" >> "$TRACE"
+}
+# run_job <timeout> <command words...>: stdout + stderr to stdout, stderr additionally to $JOB_ERR
+run_job() {
+  local t=$1 ; shift
+  timeout $t "$@" </dev/null 2> >(tee -a "$JOB_ERR" >&2)
+  local rc=$?
+  wait $! 2>/dev/null   # tee of the process substitution, so that nothing is written after sf_end
+  return $rc
 }
 ############################################################
 # run / debug
 ############################################################
 if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
   cluster_name=$(   dc-yq '.config.cluster.name'   )
-  rm -rf    ${MDE_DC_LOG_DIR}/$JOB_NAME
-  mkdir -p  ${MDE_DC_LOG_DIR}/$JOB_NAME
+  rm -rf    $LOGD
+  mkdir -p  $LOGD
   batch_start=$(date +%s)
   RUN_ID="${JOB_NAME}-$(date --date @$batch_start +%Y%m%dT%H%M%S)-$$"
+  # start line: a running batch is visible in the trace before its first step has finished
+  printf '{"run":%s,"batch":%s,"mode":%s,"host":%s,"cluster":%s,"type":"start","start":"%s"}\n' \
+    "$(json_str "$RUN_ID")" "$(json_str "$JOB_NAME")" "$(json_str "$CMD")" "$(json_str "$(hostname)")" "$(json_str "$cluster_name")" \
+    "$(iso $batch_start)" > "$TRACE"
   step=0
+  checks=0 ; errors=0 ; warnings=0 ; updates=0
+  R_FILE=() ; R_RC=() ; R_START=() ; R_END=() ; R_DURATION=() ; E_FI=""
   echo '```'
   while read line ; do
     ifs=$IFS ; IFS=":" ; A=($line) ; IFS=$ifs
@@ -101,19 +119,19 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
     if [ "${A[0]}" = "mail" ] ; then
       send_emails=1
     elif [ "${A[0]}" = "cmd" ] ; then
-       echo ""               >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
-       echo "### ${A[1]} :"  >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
-       echo ""               >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
+       echo ""               >> $LOGD/body 2>&1
+       echo "### ${A[1]} :"  >> $LOGD/body 2>&1
+       echo ""               >> $LOGD/body 2>&1
        t0=$(date +%s)
-       bash -c "${A[1]}"     >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1 </dev/null
+       bash -c "${A[1]}"     >> $LOGD/body 2>&1 </dev/null
        rc=$?
-       echo "return-code of cmd =$rc" >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
-       trace_step cmd null null $step $t0 $(date +%s) $rc
+       echo "return-code of cmd =$rc" >> $LOGD/body 2>&1
+       trace_step cmd null null $step $t0 $(date +%s) $rc null
     elif [ "${A[0]}" = "job" -o "${A[0]}" = "JOB" ] ; then
        if [ "${A[0]}" = "JOB" ] ; then
-         echo ""               >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
-         echo "### ${A[1]} :"  >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
-         echo ""               >> ${MDE_DC_LOG_DIR}/$JOB_NAME/body 2>&1
+         echo ""               >> $LOGD/body 2>&1
+         echo "### ${A[1]} :"  >> $LOGD/body 2>&1
+         echo ""               >> $LOGD/body 2>&1
        fi
        A[1]=$( echo ${A[1]} | xargs)  # remove blanks
        if [ "${A[1]}" != "" ] ; then
@@ -122,25 +140,27 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
 	        x=$(echo ${A[3]} | cut -d" " -f1 )
 	        job_name=$(basename $x)
        fi
-       JOB_LOG=${MDE_DC_LOG_DIR}/$JOB_NAME/$job_name.log
+       JOB_LOG=$LOGD/$job_name.log
+       JOB_ERR=$LOGD/$job_name.err
+       : > $JOB_ERR
        sf_start
        t0=$(date +%s)
        _cmd=${A[3]%%#*}
        if [ "$CMD" = "debug" ] ; then
-         timeout ${A[2]} $_cmd              2>&1 </dev/null | tee $JOB_LOG
+         run_job ${A[2]} $_cmd              2>&1 | tee $JOB_LOG
          ret=${PIPESTATUS[0]}
        else
          if [ "${A[0]}" = "JOB" ] ; then
-           timeout ${A[2]} $_cmd  </dev/null  2>&1 | tee $JOB_LOG  >>  ${MDE_DC_LOG_DIR}/$JOB_NAME/body
+           run_job ${A[2]} $_cmd              2>&1 | tee $JOB_LOG  >>  $LOGD/body
            ret=${PIPESTATUS[0]}
-         else 
-           timeout ${A[2]} $_cmd                  >$JOB_LOG  2>&1 </dev/null
+         else
+           run_job ${A[2]} $_cmd                  >$JOB_LOG  2>&1
            ret=$?
          fi
-       fi   
+       fi
        if [ "$ret" != "0" ] ; then
          if [ "$ret" = "124" ] ; then
-            echo "    error timeout !!!!!!!!!!!!!!!!!!!!!"  >$JOB_LOG  2>&1
+            echo "    error timeout !!!!!!!!!!!!!!!!!!!!!"  >>$JOB_LOG  2>&1
 	          sf_set_error $ret
 	       fi
 	       if [ "$CMD" = "debug" ] ; then
@@ -162,45 +182,26 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
         else
           sf_end                              >>$JOB_LOG  2>&1
         fi
-        trace_step "${A[0]}" "$(json_str "$job_name")" "$(json_str "$(echo ${A[2]} | xargs)")" $step $t0 $(date +%s) $ret
+        t1=$(date +%s)
+        err_lines=$( wc -l < $JOB_ERR )
+        [ "$err_lines" = "0" ] && rm -f $JOB_ERR   # only jobs with stderr output keep a .err file
+        trace_step "${A[0]}" "$(json_str "$job_name")" "$(json_str "$(echo ${A[2]} | xargs)")" $step $t0 $t1 $ret $err_lines
+        # result table: from the steps of this run (until 1.43 from all *.log files in the log dir,
+        # which also counted .log files written by the jobs themselves)
+        R_FILE[$checks]=$job_name.log ; R_RC[$checks]=$ret
+        R_START[$checks]=$( date --date @$t0 +%H:%M:%S ) ; R_END[$checks]=$( date --date @$t1 +%H:%M:%S )
+        R_DURATION[$checks]=$( printf '%02d:%02d:%02d' $(( (t1-t0)/3600 )) $(( (t1-t0)%3600/60 )) $(( (t1-t0)%60 )) )
+        case "$(rc_result $ret)" in
+          ERROR) errors=$(( errors + 1 )) ;; WARNING) warnings=$(( warnings + 1 )) ;; UPDATES) updates=$(( updates + 1 )) ;;
+        esac
+        checks=$(( checks + 1 ))
       fi
     done < <(grep -v '^\s*$\|^\s*\#' ${MDE_DC_BATCH_DIR}/$JOB_NAME.list)
     echo '```'
   #
   # create report
   #
-  FI=${MDE_DC_LOG_DIR}/$JOB_NAME/report
-  list=$(ls -tr ${MDE_DC_LOG_DIR}/$JOB_NAME | grep '\.log$')   # job logs only (not report, body, trace.jsonl)
-  errors=0
-  warnings=0
-  updates=0
-  checks=0
-  fine=0
-  for i in $list ; do
-    R_FILE[$checks]=$i
-    R_RESULT[$checks]="NDEF"
-    res=$(grep "^#result=" ${MDE_DC_LOG_DIR}/$JOB_NAME/${R_FILE[$checks]} )
-    ret=$?
-    if [ "$ret" = "0" ] ; then
-      res=${res#\#}
-      eval $res
-      R_RESULT[$checks]=${result}
-      R_START[$checks]=${start}
-      R_END[$checks]=${end}
-      R_RC[$checks]=${rc}
-      R_DURATION[$checks]=${duration}
-    fi
-    if [ "${R_RESULT[$checks]}" != "OK" ] ; then
-      if [ "${R_RESULT[$checks]}" = "ERROR" ] ; then
-        errors=$(( errors + 1 ))
-      elif [ "${R_RESULT[$checks]}" = "WARNING" ] ; then
-        warnings=$(( warnings + 1 ))
-      elif [ "${R_RESULT[$checks]}" = "UPDATES" ] ; then
-        updates=$(( updates + 1 ))
-      fi
-    fi
-    checks=$(( checks + 1 ))
-  done
+  FI=$LOGD/report
   rm -f $FI
   printf "\n"                                 >> $FI
   printf "# batch %s report on cluster %s @ %s\n" "$JOB_NAME" "$cluster_name"  "$(hostname)" >> $FI
@@ -221,10 +222,10 @@ if [ "$CMD" = "run" -o "$CMD" = "debug" ] ; then
       sym="✅"
     fi
     printf "${MASK}" "$sym" ${R_FILE[idx]} ${R_RC[idx]} ${R_START[idx]} ${R_END[idx]} ${R_DURATION[idx]} | tee -a $FI
-    E_FI="${E_FI} ${MDE_DC_LOG_DIR}/$JOB_NAME/${R_FILE[$idx]}"
+    [[ " ${E_FI} " == *" $LOGD/${R_FILE[$idx]} "* ]] || E_FI="${E_FI} $LOGD/${R_FILE[$idx]}"   # same job name twice: one attachment
   done
-  if [ -f ${MDE_DC_LOG_DIR}/$JOB_NAME/body ] ; then 
-    cat ${MDE_DC_LOG_DIR}/$JOB_NAME/body >> $FI
+  if [ -f $LOGD/body ] ; then
+    cat $LOGD/body >> $FI
   fi
   rc=0
   if [ "$errors" = "0" ] ; then
