@@ -167,10 +167,31 @@ dc app web delete --down --volumes real
 ~/dc/config/                 # cluster.yml, mail.yml (batch report mail), backup.yml (dc backup), crontab
 ~/dc/config/crontab          # cluster cron jobs, symlinked as /etc/cron.d/dc-crontab
 ~/dc/batch/<name>.list       # batch job definitions (run by cron via dc batch)
-~/dc/logs/batch/<name>/      # per-batch job logs (<job>.log, <job>.err) + body + report of the last run
-~/dc/logs/batch/<name>-trace.jsonl  # trace of the last run (see Scheduled jobs, 4. Trace)
-~/dc/logs/dc-history.log     # log of all dc / dc-* calls
-~/dc/logs/dc-usage.log       # usage log (scripts + functions, TSV), see Development notes
+~/.dc/logs/batch/<name>/     # per-batch job logs (<job>.log, <job>.err) + body + report of the last run
+~/.dc/logs/batch/<name>-trace.jsonl  # trace of the last run (see Scheduled jobs, 4. Trace)
+~/.dc/logs/dc-usage.log      # usage log (scripts + functions, TSV), see Development notes
+```
+
+Since 1.45.0 the logs are in `~/.dc/logs` (until 1.44: `~/dc/logs`, moved once by `dc install`, `updates/1.45.0.sh`), so `~/dc` holds configuration only and can be versioned, e.g. with git (see *Change hook*).
+
+### Change hook
+
+If `MDE_DC_CHANGE_HOOK` in `~/.dc/etc/config` names an executable, dc calls it after it has changed, created or deleted files below `~/dc`:
+
+```
+$MDE_DC_CHANGE_HOOK "<description>" <path>...
+```
+
+`<description>` is a short text such as `dc image update gitea gitea/gitea:28.5.0`, the paths are absolute (deleted paths too). The hook runs in `~/dc`; its output goes to stderr. If it fails, dc only prints a hint, the change itself stays done. Empty (default) = no hook.
+
+Called by: `dc image update`, `dc app <app> new|delete|enable|disable`, `dc config app … create|delete`, `dc config node … create|delete` and `dc vserver` (fqdn / vserver name in `node.yml`). Hand edits are not covered.
+
+Example (commit and push the change):
+
+```bash
+#!/bin/bash
+msg="$1" ; shift
+git -C ~ add -A -- "$@" && git -C ~ commit -q -m "$(hostname -s): $msg" -- "$@" && git -C ~ push -q
 ```
 
 `~/.dc/var/dc.yml` is rebuilt automatically from `node.yml` and `dc-app.yml` files. To query it, use `dc-yq`:
@@ -566,7 +587,7 @@ dc app <app> delete [--down] [--volumes] [--keep-config] [real]  # delete the ap
 | `--traefik-resolver=<name>` | `traefik.certresolver` in `node.yml`, else none | `tls.certresolver` label; empty = no label (resolver at the entrypoint, or no resolver) |
 | `--vol=<cfg\|var\|data\|cache\|logs>[/<sub>]:<ctr-path>[:ro]` | – | volume `${DC_VOL_<kind>}[/<sub>]:<ctr-path>` (repeatable) |
 | `--env=<KEY=VALUE>` | `TZ=Europe/Berlin` | environment variable in `docker-compose.yml` (repeatable); not for secrets |
-| `--secret=<KEY>[=-]` | – | secret: `KEY='<value>'` in `.env` (chmod 600), `KEY=${KEY}` in `docker-compose.yml` (repeatable). `--secret=KEY` generates a random 32 character password, `--secret=KEY=-` reads the value as one line from stdin (one line per `=-`, in option order). Values on the command line (`KEY=VALUE`) are refused, so they never reach shell history, `ps` or `dc-history.log`. `--dry-run` shows `***` |
+| `--secret=<KEY>[=-]` | – | secret: `KEY='<value>'` in `.env` (chmod 600), `KEY=${KEY}` in `docker-compose.yml` (repeatable). `--secret=KEY` generates a random 32 character password, `--secret=KEY=-` reads the value as one line from stdin (one line per `=-`, in option order). Values on the command line (`KEY=VALUE`) are refused, so they never reach shell history, `ps` or `dc-usage.log`. `--dry-run` shows `***` |
 | `--login-user=<uid[:gid]\|name>` | empty | `login_user` |
 | `--backup=none\|pause` | `none` | `backup` |
 | `--run-level=<0-9>` | `5` | `run_level` |
@@ -574,7 +595,7 @@ dc app <app> delete [--down] [--volumes] [--keep-config] [real]  # delete the ap
 
 Example with a given password: `printf '%s\n' "$DB_PW" | dc app wiki new --node=n1 --image=… --secret=DB_PASSWORD=-`.
 
-On a terminal (no pipe), `--secret=KEY=-` asks for the value without echoing it. `dc-history.log` masks `--secret=KEY=<value>` as `--secret=KEY=***` (also for other commands).
+On a terminal (no pipe), `--secret=KEY=-` asks for the value without echoing it. `dc-usage.log` masks `--secret=KEY=<value>` as `--secret=KEY=***` (also for other commands).
 
 `container_name` / `hostname` are `${DC_ENV_NAME}` = the app name (unique in the cluster). For stacks with more services (app + database), add them to `docker-compose.yml` afterwards; use the same `${KEY}` of a `--secret` there (e.g. `POSTGRES_PASSWORD=${DB_PASSWORD}`).
 
@@ -726,7 +747,7 @@ Templates live in `templates/create/vserver/` (`hcloud.yml`, `kvm-amd64.yml`, `k
 /etc/cron.d/dc-crontab  ->  ~/dc/config/crontab        # WHEN   (system cron, symlink created by dc install)
                               └─ dc batch <name> run
                                    └─ ~/dc/batch/<name>.list   # WHAT  (jobs with timeout + result)
-                                        └─ ~/dc/logs/batch/<name>/   # logs + report, mailed via ~/dc/config/mail.yml
+                                        └─ ~/.dc/logs/batch/<name>/   # logs + report, mailed via ~/dc/config/mail.yml
 ```
 
 **1. Crontab** – `~/dc/config/crontab` is created from `templates/create/config/crontab` by `dc install`. It is a normal `/etc/cron.d` file (with user field) and already sets `PATH` to include `/opt/dc/bin`. The nightly batch is prepared but commented out:
@@ -759,13 +780,13 @@ JOB: dc-images  :2m : dc ls images              # job log + output in the mail b
 
 So custom check scripts only need to `exit 254/255` to show up as updates or warnings in the report.
 
-**3. Report** – after `run`, the result table and logs are in `~/dc/logs/batch/<name>/` and are mailed to the `mail:` recipients via the SMTP settings in `~/dc/config/mail.yml`. Use `dc batch <name> debug` to run the list interactively with output on the terminal.
+**3. Report** – after `run`, the result table and logs are in `~/.dc/logs/batch/<name>/` and are mailed to the `mail:` recipients via the SMTP settings in `~/dc/config/mail.yml`. Use `dc batch <name> debug` to run the list interactively with output on the terminal.
 
 Each `job`/`JOB` writes `<job>.log` (stdout and stderr, followed by the `#result=` line) and, since 1.44.0, additionally `<job>.err` with stderr only. A `.err` file is kept only if the job wrote something to stderr. The result table (counts of errors, warnings and updates) is built from the steps of the run; until 1.43 it was built from all `*.log` files in the log directory, so `.log` files written by the jobs themselves were counted too.
 
-Until 1.43 the logs were in `~/dc/logs/<name>/` (trace: `~/dc/logs/<name>/trace.jsonl`); `dc install` moves them once (`updates/1.44.0.sh`).
+Until 1.43 the logs were in `~/dc/logs/<name>/` (trace: `~/dc/logs/<name>/trace.jsonl`); `dc install` moves them once (`updates/1.44.0.sh`). Since 1.45.0 all logs are below `~/.dc/logs` (`updates/1.45.0.sh`).
 
-**4. Trace** – every `run` and `debug` writes `~/dc/logs/batch/<name>-trace.jsonl` (new on each start, like the job logs; next to the log directory, not attached to the mail). It has one `"type":"start"` line when the run starts (since 1.44.0, so a running batch is visible before its first step has finished), one JSON line per `cmd`/`job`/`JOB` step and one `"type":"batch"` line per run with the overall result. It holds only names, times, return codes and the number of stderr lines (`err_lines`, `null` for `cmd`), no commands and no output, so it can be handed to other tools (e.g. an AI reviewing the schedule) without exposing log contents:
+**4. Trace** – every `run` and `debug` writes `~/.dc/logs/batch/<name>-trace.jsonl` (new on each start, like the job logs; next to the log directory, not attached to the mail). It has one `"type":"start"` line when the run starts (since 1.44.0, so a running batch is visible before its first step has finished), one JSON line per `cmd`/`job`/`JOB` step and one `"type":"batch"` line per run with the overall result. It holds only names, times, return codes and the number of stderr lines (`err_lines`, `null` for `cmd`), no commands and no output, so it can be handed to other tools (e.g. an AI reviewing the schedule) without exposing log contents:
 
 ```json
 {"run":"nightly-20261126T020001-4711","batch":"nightly","mode":"run","host":"n1","cluster":"c1","type":"start","start":"2026-11-26T02:00:01+01:00"}
@@ -773,7 +794,7 @@ Until 1.43 the logs were in `~/dc/logs/<name>/` (trace: `~/dc/logs/<name>/trace.
 {"run":"nightly-20261126T020001-4711","batch":"nightly","mode":"run","host":"n1","cluster":"c1","type":"batch","start":"2026-11-26T02:00:01+01:00","end":"2026-11-26T02:04:13+01:00","duration_s":252,"rc":0,"result":"OK","jobs":1,"errors":0,"warnings":0,"updates":0}
 ```
 
-`run` groups the lines of one run, `step` is the position in the list (without empty and comment lines). `cmd` steps have `"name":null` (the command itself is not written) and, as in the report, don't count for the batch result. `result` follows the rc table above. Example: `jq -c 'select(.rc!=0)' ~/dc/logs/batch/nightly-trace.jsonl`.
+`run` groups the lines of one run, `step` is the position in the list (without empty and comment lines). `cmd` steps have `"name":null` (the command itself is not written) and, as in the report, don't count for the batch result. `result` follows the rc table above. Example: `jq -c 'select(.rc!=0)' ~/.dc/logs/batch/nightly-trace.jsonl`.
 
 ---
 
@@ -822,7 +843,8 @@ bin/dc-backup             # dc backup: rotating rsync/hardlink backups of nodes 
 bin/dc-swarm              # experimental, not finished
 bin/dcd                   # copy files listed in ./dcd.list from the app volume to ./dcd.<host>
 bin/replace-helper        # dev tool: find/replace strings across a directory tree
-funcs/global              # sourced by all scripts: loads ~/.dc/etc/config, refreshes dc.yml, history log
+funcs/global              # sourced by all scripts: loads ~/.dc/etc/config, refreshes dc.yml, usage log
+funcs/change_hook         # dc_change: calls MDE_DC_CHANGE_HOOK after changes below ~/dc
 funcs/usage_log           # dc-usage.log (dc_log_args, dc_usage_log, function trace)
 funcs/status_funcs        # status column/emoji for dc ls and dc ls images
 funcs/node_select         # node selection, parallel run, blocks/summary/json/raw for dc exec, get, put
@@ -846,8 +868,7 @@ AGENTS.md                 # instructions for AI agents (non-interactive recipes,
 
 * Migrations for existing installations are kept in `updates/<version>.sh` (template: `updates/example.sh`). `dc install` runs each one once.
 * Version numbering `x.y.z` is kept in `VERSION`.
-* All `dc` / `dc-*` calls are logged to `~/dc/logs/dc-history.log`.
-* Since 1.42.0 `~/dc/logs/dc-usage.log` additionally records which scripts and bash functions are really used, to find unused code (temporary, will be removed again after the cleanup). It is on by default; `DC_USAGE_LOG=0` in `~/.dc/etc/config` turns it off. It is only written if the log directory exists and is rotated to `dc-usage.log.1` above 20 MB. One tab-separated line per entry: `date host cluster pid type name args`:
-  * `type` `script`: one line per process at its start, also for internal calls (`name` = script, `args` = arguments, secrets masked as in `dc-history.log`). Covers all scripts that source `funcs/global`, plus `dc-install`, `dc-rdc`, `dcd`, `replace-helper`, `dc-ssh-control-reset` and `dc store`. Not logged: `dc-yq` (called very often) and `dc-md-exec` (also shipped standalone).
+* Since 1.42.0 `~/.dc/logs/dc-usage.log` records all `dc` / `dc-*` calls and which scripts and bash functions are really used, to find unused code (temporary, will be removed again after the cleanup). It is on by default; `DC_USAGE_LOG=0` in `~/.dc/etc/config` turns it off. It is only written if the log directory exists and is rotated to `dc-usage.log.1` above 20 MB. One tab-separated line per entry: `date host cluster pid type name args`:
+  * `type` `script`: one line per process at its start, also for internal calls (`name` = script, `args` = arguments, secrets masked as `--secret=KEY=***`). Covers all scripts that source `funcs/global`, plus `dc-install`, `dc-rdc`, `dcd`, `replace-helper`, `dc-ssh-control-reset` and `dc store`. Not logged: `dc-yq` (called very often) and `dc-md-exec` (also shipped standalone).
   * `type` `func`: one line per function and process, when it returns for the first time (`name` = function, `args` = script). Done with a `RETURN` trap and `set -o functrace` in `funcs/global`; the return code of the function is not changed. Scripts must not set their own `RETURN` trap.
-* `dc batch run|debug` writes one JSON line at the start, per step and per run to `~/dc/logs/batch/<name>-trace.jsonl` (no commands, no output).
+* `dc batch run|debug` writes one JSON line at the start, per step and per run to `~/.dc/logs/batch/<name>-trace.jsonl` (no commands, no output).

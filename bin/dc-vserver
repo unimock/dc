@@ -52,6 +52,7 @@ if [ "$CMD" = "create" ] ; then
   dc-ssh-control-reset ${DC_HOST} >/dev/null
   # place IP or hostname in node.yml definition and rebuild
   dc-yq -i '.node.fqdn = "'$IP'"'           $node_dir/node.yml
+  dc_change "dc vserver ${DC_HOST}: fqdn ${IP}" "$node_dir/node.yml"
   dc-config refresh
   dc-node ${DC_HOST} state wait "sshd"
   if [ "${vs_type}" = "kvm" ] ; then
@@ -146,6 +147,7 @@ if [ "$CMD" = "assign" ] ; then
   sed -i "s|<hostname>|$(dc-yq '.nodes.'${DC_HOST}'.fqdn')|g"     ${yaml}
   sed -i "s|<ssh_pub_key_name>|$pub_key_name|g"                   ${yaml}
   dc-yq -i '.node.vserver.name = "'${vname}'"' $node_dir/node.yml
+  dc_change "dc vserver ${DC_HOST}: vserver ${vname}" "$node_dir/node.yml" "$yaml"
   dc-config refresh
   exit 0
 fi

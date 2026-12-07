@@ -83,11 +83,13 @@ if [ "$CMD" = "state" -o "$CMD" = "disable" -o "$CMD" = "enable" ] ; then
     fi
     if [ "$cnt" != "0" ] ; then
       dc-yq -i '(.app.home[] | select(.state == "active") | .state) = "disabled"' "$YML" || exit $?
+      dc_change "dc app ${app} disable" "$YML"
     fi
     exit 0
   else
     if [ "$cnt" != "0" ] ; then
       dc-yq -i '(.app.home[] | select(.state == "disabled") | .state) = "active"' "$YML" || exit $?
+      dc_change "dc app ${app} enable" "$YML"
     fi
     dc -a ${app} up
     rc=$?

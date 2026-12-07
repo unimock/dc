@@ -1,4 +1,4 @@
-# usage log ~/dc/logs/dc-usage.log (TSV), for finding unused commands and functions.
+# usage log ~/.dc/logs/dc-usage.log (TSV), for finding unused commands and functions.
 # sourced by funcs/global and by the few scripts that do not source funcs/global.
 #
 # columns: date  host  cluster  pid  type  name  args
@@ -21,7 +21,7 @@ dc_log_args() {
 if [ "${DC_USAGE_LOG:-1}" != "0" -a -z "$DC_USAGE_HOST" ] ; then
   export DC_USAGE_HOST=$( hostname -s 2>/dev/null )
   export DC_USAGE_CLUSTER=$( sed -n 's/^  name: *//p' "${MDE_DC_CONFIG_DIR:-$HOME/dc/config}/cluster.yml" 2>/dev/null | head -n 1 )
-  _f="${MDE_DC_LOG_DIR:-$HOME/dc/logs}/dc-usage.log"
+  _f="${MDE_DC_LOG_DIR:-$HOME/.dc/logs}/dc-usage.log"
   if [ -n "$( find "$_f" -maxdepth 0 -size +20M 2>/dev/null )" ] ; then
     mv -f "$_f" "$_f.1" 2>/dev/null
   fi
@@ -31,7 +31,7 @@ fi
 # dc_usage_log <type> <name> [<args>]: append one line (no output, never fails)
 dc_usage_log() {
   [ "${DC_USAGE_LOG:-1}" = "0" ] && return 0
-  local f="${MDE_DC_LOG_DIR:-$HOME/dc/logs}/dc-usage.log"
+  local f="${MDE_DC_LOG_DIR:-$HOME/.dc/logs}/dc-usage.log"
   [ -d "${f%/*}" ] || return 0
   local a="${3//$'\t'/ }"
   a="${a//$'\n'/ }"

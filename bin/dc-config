@@ -280,6 +280,7 @@ if [ "$CMD" = "create" -o "$CMD" = "delete" ] ; then
       fi
       echo "TBD: check volumes of app on target node"
       rm -rvf $app_dir
+      dc_change "dc config app ${app_name} delete" "$app_dir"
       exit 0
     elif [ "$CMD" = "create" ] ; then
       echo "################################################################################"
@@ -315,6 +316,7 @@ if [ "$CMD" = "create" -o "$CMD" = "delete" ] ; then
         sed -i "s|<traefik_net>|${traefik_net}|g"     $i
         echo "$i"
       done
+      dc_change "dc config app ${app_name} create" "$(cd ${conf_dir} && pwd)"
       cd ${conf_dir}
     fi
     _config_refresh
@@ -348,6 +350,7 @@ if [ "$CMD" = "create" -o "$CMD" = "delete" ] ; then
       fi
       echo "TBD: in $0 : do not allow, if hcloud server is assigned an running!"
       rm -rv ${MDE_DC_HOST_DIR}/$name
+      dc_change "dc config node ${name} delete" "${MDE_DC_HOST_DIR}/$name"
       dc-ssh-control-reset $name
       rm -f $HOME/.dc/var/ssh/config/$name
       _config_refresh force
@@ -387,6 +390,7 @@ if [ "$CMD" = "create" -o "$CMD" = "delete" ] ; then
           fi
           echo "created '$i'"
       done
+      dc_change "dc config node ${name} create" "${MDE_DC_HOST_DIR}/$name"
       if [ "${hostname}" = "127.0.0.1" ] ; then
         pubkey=$( cat ${MDE_DC_HOST_DIR}/id_ed25519.pub )
         AKF=/root/.ssh/authorized_keys

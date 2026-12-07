@@ -1,0 +1,19 @@
+# change hook (README: Change hook), sourced by funcs/global.
+#
+# dc_change "<description>" <path>...
+#   call after dc changed, created or deleted files below ${MDE_DC_DIR}.
+#   runs "$MDE_DC_CHANGE_HOOK" "<description>" <path>... if MDE_DC_CHANGE_HOOK is set (e.g. to commit the
+#   change with git). paths are absolute, deleted paths are passed too. the hook runs in ${MDE_DC_DIR};
+#   its output goes to stderr, its exit code only gives a hint: the change itself stays done, dc_change returns 0.
+dc_change() {
+  [ -n "$MDE_DC_CHANGE_HOOK" ] || return 0
+  if [ ! -x "$MDE_DC_CHANGE_HOOK" ] ; then
+    echo "💡 change hook <$MDE_DC_CHANGE_HOOK> is not executable, not called" >&2
+    return 0
+  fi
+  local rc
+  ( cd "${MDE_DC_DIR:-$HOME/dc}" 2>/dev/null ; "$MDE_DC_CHANGE_HOOK" "$@" ) >&2
+  rc=$?
+  [ "$rc" = "0" ] || echo "💡 change hook <$MDE_DC_CHANGE_HOOK> failed (rc=$rc): $1" >&2
+  return 0
+}

@@ -187,7 +187,7 @@ dc_app_new() {
   done
   for a in "${secrets[@]}" ; do
     if [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*=. && "$a" != *=- ]] ; then
-      _e "--secret=${a%%=*}=…: no secret values on the command line (shell history, dc-history.log, ps); use --secret=${a%%=*} (generated) or --secret=${a%%=*}=- (value from stdin)"
+      _e "--secret=${a%%=*}=…: no secret values on the command line (shell history, dc-usage.log, ps); use --secret=${a%%=*} (generated) or --secret=${a%%=*}=- (value from stdin)"
     elif ! [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*(=-)?$ ]] ; then
       _e "invalid --secret=<$a> (KEY or KEY=-)"
     fi
@@ -320,6 +320,7 @@ dc_app_new() {
   local rc=$?
   rm -rf "$tmp"
   [ "$rc" != "0" ] && { echo "error: writing <$dir> failed" >&2 ; return 1 ; }
+  dc_change "dc app ${app} new" "$dir"
   dc-config refresh >/dev/null
   if ! _dc_app_known "$app" ; then
     echo "error: app <$app> not found in ${MDE_DC_YAML} after refresh (see: dc config refresh)" >&2
@@ -714,6 +715,7 @@ dc_app_delete() {
   if [ "$opt_keep" != "1" ] ; then
     rm -rf --one-file-system -- "$app_dir" || return 1
     echo " ✅ [$app] app directory <$app_dir> deleted"
+    dc_change "dc app ${app} delete" "$app_dir"
     dc-config refresh >/dev/null
   fi
   return 0

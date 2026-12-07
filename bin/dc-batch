@@ -16,8 +16,8 @@ fi
 
 JOB_NAME="$1" ; shift
 CMD="$1" ; shift
-# logs of the last run: ~/dc/logs/batch/<batch>/ (job logs <job>.log, stderr only <job>.err, body, report),
-# trace next to it: ~/dc/logs/batch/<batch>-trace.jsonl (until 1.43: ~/dc/logs/<batch>/trace.jsonl, see updates/1.44.0.sh)
+# logs of the last run: ~/.dc/logs/batch/<batch>/ (job logs <job>.log, stderr only <job>.err, body, report),
+# trace next to it: ~/.dc/logs/batch/<batch>-trace.jsonl
 LOG_BASE=${MDE_DC_LOG_DIR}/batch
 LOGD=${LOG_BASE}/$JOB_NAME
 TRACE=${LOG_BASE}/$JOB_NAME-trace.jsonl

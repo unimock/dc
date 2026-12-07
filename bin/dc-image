@@ -248,6 +248,7 @@ if [ "${1}" = "update" ] ; then
        dc-yq -i '.services.'$s'.image = "'${image}'"' $yaml_file 
     fi
   done
+  dc_change "dc image update ${app} ${image}" "$yaml_file"
   ( cd "${app_dir}" || exit 1 ; dc rmup )
   rc=$?
   if [ "$rc" != "0" ] ; then
