@@ -696,11 +696,12 @@ backup:
 dc backup remote                          # list the remote copies
 dc backup remote <name> run [-n]          # copy + snapshot/rotate on the remote node (-n: only show the sources)
 dc backup remote <name> mount|umount      # open+mount / umount+close the crypt device by hand
-dc backup remote <name> ls                # ls -la <dir> on the remote node
+dc backup remote <name> ls                # ls -la <dir> on the remote node (crypt: opened for the listing if needed)
 ```
 
 * **Sources:** for each node the snapshot of its last `dc backup` run (`<target>/<node>/<path>/YYYY-MM-DD`, never the half-synced `latest/`). `dc backup` writes `<target>/<node>/.dc-backup.status` (`date`, `end`, `result`) for this. A node whose last run is older than 24 h, or a path without that snapshot (its sync failed), is an error (❌); `latest/` on the remote node keeps its previous copy for it. A node that was off is skipped (💡).
 * **Crypt device:** with `crypt:` the device is opened (`cryptsetup open`) and mounted on `<dir>` before the copy, and umounted and closed afterwards, also after errors, Ctrl-C or a `dc batch` timeout. The passphrase is read from the local keyfile (default `~/dc/config/backup-remote-<name>.key`, a relative `keyfile:` is taken from `~/dc/config`; only `*.yml` files there go into `dc.yml`) and passed via stdin, it never appears on a command line. If `~/dc` is kept in git, exclude `*.key` (`.gitignore`). If `<dir>` is not a mount point after opening, nothing is copied; before each rsync the mount is checked again, so nothing is ever written into the empty mount point. A device that was already mounted (`mount` by hand) stays mounted.
+* **`ls` with a crypt device:** a closed device is opened and mounted for the listing and umounted and closed afterwards (also after errors and Ctrl-C), a mounted one is only listed and stays mounted. `ls` takes the lock of `run` meanwhile, so no `run` starts during it (and a `run` that tries is refused). If a `run` is active, `ls` only lists if the device is mounted, otherwise it prints 💡 and exits with 1. If opening fails (keyfile, node), `ls` prints ❌ and exits with 1, never an empty listing.
 * **Snapshot/rotation on the remote node:** after the copy `<dir>/latest` is hard-linked to `<dir>/YYYY-MM-DD` and rotated with the same rules as the local backups (the code is sent via ssh, nothing has to be installed there). If a copy failed, no snapshot is made and nothing is removed.
 * **Exit code:** 0 if everything was copied, 1 otherwise. `dc config check` checks the `remote:` entries (node, dir, plan, nodes, extra, keyfile and its permissions).
 
@@ -805,6 +806,7 @@ Until 1.43 the logs were in `~/dc/logs/<name>/` (trace: `~/dc/logs/<name>/trace.
 * `testing/` – the same as plain scripts for KVM and Hetzner Cloud.
 * `testing/image_funcs.test.sh` – unit tests for the image name/tag split (`funcs/image_funcs`), run with `bash testing/image_funcs.test.sh` (no dc installation needed).
 * `testing/app_ensure_dirs.test.sh` – tests for creating the volume dirs of an app (`dc up|rmup`, `dc data mount|push`; `_dc_app_ensure_dirs` in `funcs/app_funcs`), run with `bash testing/app_ensure_dirs.test.sh` (fake ssh and chown, no dc installation needed).
+* `testing/backup_remote_ls.test.sh` – tests for `dc backup remote <name> ls` with and without a crypt device (open/close, lock of `run`, wrong keyfile, abort while opening), run with `bash testing/backup_remote_ls.test.sh` (fake ssh, cryptsetup and mount, no dc installation needed).
 
 `dc-md-exec` runs the code blocks of such Markdown files section by section:
 

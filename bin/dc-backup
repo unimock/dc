@@ -30,7 +30,7 @@ _help()
   echo "                           then snapshot + rotate there (crypt device: open/mount before, close after)"
   echo "  remote <name> mount      open + mount the crypt device (stays mounted)"
   echo "  remote <name> umount     umount + close the crypt device"
-  echo "  remote <name> ls         list the remote directory"
+  echo "  remote <name> ls         list the remote directory (opens/closes a crypt device if needed)"
   echo ""
   echo "  environment:"
   echo "    DC_BACKUP_PAUSE=0       do not pause any app (final sync is skipped)"
@@ -100,7 +100,7 @@ _existing()  # <node> <dir> ... -> prints the dirs that exist on <node>, rc 1 if
 #
 # cleanup - also on errors, Ctrl-C and timeout (dc batch):
 #  - unpause the app that is paused right now
-#  - umount + close the remote crypt device opened by "remote <name> run"
+#  - umount + close the remote crypt device opened by "remote <name> run|ls"
 #
 PAUSED_APP="" ; PAUSED_NODE=""
 REMOTE_OPENED=""
@@ -495,6 +495,23 @@ _crypt_open()
   _r "mountpoint -q $q_dir"
 }
 
+#
+# _crypt_open_tracked -> like _crypt_open, but REMOTE_OPENED is set before the device is opened (if it is not
+# mounted yet), so _cleanup closes it also if the script is aborted in the middle of opening.
+# on failure the device is closed and REMOTE_OPENED is cleared.
+#
+_crypt_open_tracked()
+{
+  _r "mountpoint -q $( printf '%q' "$R_DIR" )" || REMOTE_OPENED=1
+  if _crypt_open ; then
+    [ "$R_WAS_MOUNTED" = "1" ] && REMOTE_OPENED=""
+    return 0
+  fi
+  _crypt_close >/dev/null 2>&1
+  REMOTE_OPENED=""
+  return 1
+}
+
 _crypt_close()
 {
   local q_dir q_name
@@ -504,12 +521,72 @@ _crypt_close()
 }
 
 #
+# _remote_lock <name> -> rc 0: lock of the remote copy <name> held on fd 8 (until "exec 8>&-" or exit),
+# rc 1: another "remote <name> run|ls" holds it (fd 8 closed). LOCKFILE = the lock file.
+#
+_remote_lock()
+{
+  local lockdir
+  lockdir=$( dc_backup_expand "$( dc-yq -r '.config.backup.target // ""' ${MDE_DC_YAML} )" ) || lockdir="$HOME/.dc/var"
+  mkdir -p "$lockdir"
+  LOCKFILE="$lockdir/.dc-backup-remote-$1.lock"
+  exec 8>"$LOCKFILE"
+  flock -n 8 && return 0
+  exec 8>&-
+  return 1
+}
+
+#
+# _remote_ls <name> - ls -la <dir> on the remote node. with crypt: the lock of "run" is taken, so no run starts
+# meanwhile; a device that is not mounted is opened + mounted for the listing and closed afterwards (also on
+# errors and Ctrl-C, see _cleanup). a mounted device (run active or "mount" by hand) is only listed.
+#
+_remote_ls()
+{
+  local r="$1" q rc
+  q=$( printf '%q' "$R_DIR" )
+  if [ "$R_CRYPT" != "1" ] ; then
+    _r "ls -la $q"
+    return $?
+  fi
+  if ! _remote_lock "$r" ; then
+    if _r "mountpoint -q $q" ; then
+      echo "💡 remote copy <$r> is running, crypt device is mounted"
+      _r "ls -la $q"
+      return $?
+    fi
+    echo "💡 remote copy <$r> is running ($LOCKFILE), crypt device is not mounted: nothing listed"
+    return 1
+  fi
+  if ! _crypt_open_tracked ; then
+    echo "❌ open/mount of $R_CDEV on $R_NODE:$R_DIR failed, nothing listed"
+    exec 8>&-
+    return 1
+  fi
+  if [ "$R_WAS_MOUNTED" = "1" ] ; then
+    echo "💡 crypt device already mounted, it stays mounted"
+  else
+    echo "💡 crypt device opened for ls, closed afterwards"
+  fi
+  _r "ls -la $q" ; rc=$?
+  if [ -n "$REMOTE_OPENED" ] ; then
+    if ! _crypt_close ; then
+      echo "❌ umount/close on $R_NODE:$R_DIR failed, crypt device is still open!"
+      rc=1
+    fi
+    REMOTE_OPENED=""
+  fi
+  exec 8>&-
+  return $rc
+}
+
+#
 # _remote <name> <cmd>
 #
 _remote()
 {
   local r="$1" cmd="$2"
-  local t_start state n p e troot sdate send sres src secs rc ok=1 copy_ok=1 x q lockdir
+  local t_start state n p e troot sdate send sres src secs rc ok=1 copy_ok=1 x q
   local -a srcs=() dsts=() labels=()
   t_start=$(date +%s)
   echo "$DLINE"
@@ -532,7 +609,7 @@ _remote()
 
   case "$cmd" in
     ls)
-      _r "ls -la $( printf '%q' "$R_DIR" )"
+      _remote_ls "$r"
       return $? ;;
     mount)
       [ "$R_CRYPT" != "1" ] && { echo "💡 no crypt device configured" ; return 0 ; }
@@ -614,12 +691,8 @@ _remote()
     return $?
   fi
 
-  lockdir=$( dc_backup_expand "$( dc-yq -r '.config.backup.target // ""' ${MDE_DC_YAML} )" ) || lockdir="$HOME/.dc/var"
-  mkdir -p "$lockdir"
-  exec 8>"$lockdir/.dc-backup-remote-$r.lock"
-  if ! flock -n 8 ; then
-    echo "❌ another remote copy <$r> is running ($lockdir/.dc-backup-remote-$r.lock)"
-    exec 8>&-
+  if ! _remote_lock "$r" ; then
+    echo "❌ another remote copy <$r> is running or listed ($LOCKFILE)"
     return 1
   fi
 
@@ -627,8 +700,7 @@ _remote()
   # open + mount the crypt device; never write into an unmounted mount point
   #
   if [ "$R_CRYPT" = "1" ] ; then
-    if ! _crypt_open ; then
-      _crypt_close >/dev/null 2>&1
+    if ! _crypt_open_tracked ; then
       echo "❌ open/mount of $R_CDEV on $R_NODE:$R_DIR failed, nothing copied"
       exec 8>&-
       return 1
@@ -636,7 +708,6 @@ _remote()
     if [ "$R_WAS_MOUNTED" = "1" ] ; then
       echo "💡 crypt device was already mounted, it stays mounted"
     else
-      REMOTE_OPENED=1
       echo "✅ crypt device mounted"
     fi
   elif ! _r "test -d $( printf '%q' "$R_DIR" )" ; then
