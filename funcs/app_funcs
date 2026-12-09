@@ -74,6 +74,58 @@ _dc_app_node_state() {
   dc-node "$1" state 2>/dev/null
 }
 
+# _dc_app_ensure_dirs <app> <node> : create missing volume dirs of <app> on <node>:
+# ${MDE_DC_VOL_Apps}/<app>/{cfg,var} plus every bind source below one of the four volume roots
+# (<root>/<app> or <root>/<orig compose name>). The first missing dir below <root>/<name> (or that dir
+# itself) gets chown -R to a numeric login_user. Existing dirs are never touched, sources outside the
+# roots are not created, ignore_volume_check: true disables it. Used by: dc app data mount|push, up, rmup
+_dc_app_ensure_dirs() {
+  local app="$1" node="$2" names owner vol base args="" bases=""
+  if [ "$( _dc_app_yq "$app" '.apps[strenv(APP)].dc.ignore_volume_check' )" = "true" ] ; then
+    return 0
+  fi
+  names=$( _dc_app_vol_names "$app" )
+  for vol in $( { echo "${MDE_DC_VOL_Apps}/${app}/${MDE_DC_VOL_N_CFG}" ; echo "${MDE_DC_VOL_Apps}/${app}/${MDE_DC_VOL_N_VAR}" ;
+                  _dc_app_yq "$app" '.apps[strenv(APP)].compose.services.*.volumes.[] | select(.type == "bind") | .source' ; } | sort -u ) ; do
+    base=$( _dc_app_vol_owner "$vol" $names ) || continue
+    _dc_app_safe_path "$base" || continue      # unset/relative volume root
+    args="$args $(printf '%q' "$base") $(printf '%q' "$vol")"
+    [[ " $bases " == *" $base "* ]] || bases="${bases:+$bases }$base"
+  done
+  [ -n "$args" ] || return 0
+  owner=$( _dc_app_yq "$app" '.apps[strenv(APP)].dc.login_user // ""' )
+  if [ "$owner" != "" ] && ! [[ "$owner" =~ ^[0-9]+(:[0-9]+)?$ ]] ; then
+    echo " 💡 [${app}@${node}] login_user <$owner> not numeric, no chown of new volume dirs"
+    owner=""
+  fi
+  ssh ${node} bash -s -- "$(printf '%q' "[${app}@${node}]")" "\"$owner\"" $args <<'EOF'
+label=$1 ; owner=$2 ; shift 2
+while [ $# -ge 2 ] ; do
+  base=$1 ; d=$2 ; shift 2
+  [ -e "$d" ] && continue
+  # first missing dir below $base (or $base itself) gets chowned recursively (only newly created, empty dirs)
+  first="$d"
+  if [ "$d" != "$base" ] ; then
+    while [ "$(dirname "$first")" != "$base" ] && [ ! -e "$(dirname "$first")" ] ; do
+      first=$(dirname "$first")
+    done
+  fi
+  mkdir -p "$d" || exit 1
+  if [ -n "$owner" ] ; then
+    chown -R "$owner" "$first" || exit 1
+    echo " 📁 $label created <$d> owner <$owner>"
+  else
+    echo " 📁 $label created <$d>"
+  fi
+done
+EOF
+  if [ "$?" != "0" ] ; then
+    echo " ❌ [${app}@${node}] creating volume dirs below <${bases}> failed"
+    return 1
+  fi
+  return 0
+}
+
 ############################################################################################################
 # dc app <app> new
 ############################################################################################################

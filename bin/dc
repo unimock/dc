@@ -22,6 +22,7 @@ fi
 
 
 . /opt/dc/funcs/global
+. /opt/dc/funcs/app_funcs
 
 ####################################################################################################################################
 show_help() {
@@ -323,55 +324,9 @@ if [ "${MULTI_NODES}" = "" ] ; then
   MULTI_NODES=${HNAME}
 fi
 
-# create missing ${MDE_DC_VOL_Apps}/<app>/{cfg,var} + bind mount dirs below it on node
-# (newly created dirs: chown to numeric login_user). Used by: data mount|push, up, rmup
+# create missing volume dirs of the app on ${HNAME} (funcs/app_funcs). Used by: data mount|push, up, rmup
 _ensure_app_dirs() {
-  local app_name base owner dirs vol
-  app_name=$( dc-yq '(( .apps.* | select(.app_dir == "'$app_dir'" ) | path ) [-1] )' ${MDE_DC_YAML} )
-  if [ "$( dc-yq '.apps.'$app_name'.dc.ignore_volume_check' ${MDE_DC_YAML} )" = "true" ] ; then
-    return 0
-  fi
-  base="${MDE_DC_VOL_Apps}/${app_name}"
-  dirs=""
-  for vol in $( { echo "$base/${MDE_DC_VOL_N_CFG}" ; echo "$base/${MDE_DC_VOL_N_VAR}" ;
-                  dc-yq '.apps.'$app_name'.compose.services.*.volumes.[] | select(.type == "bind") | .source' ${MDE_DC_YAML} ; } | sort -u ) ; do
-    if [[ "$vol" == "$base" || "$vol" == "$base/"* ]] ; then
-      dirs="$dirs $(printf '%q' "$vol")"
-    fi
-  done
-  owner=$( dc-yq '.apps.'$app_name'.dc.login_user' ${MDE_DC_YAML} )
-  if [ "$owner" = "null" ] ; then
-    owner=""
-  fi
-  if [ "$owner" != "" ] && ! [[ "$owner" =~ ^[0-9]+(:[0-9]+)?$ ]] ; then
-    echo " 💡 [${app_name}@${HNAME}] login_user <$owner> not numeric, no chown of new volume dirs"
-    owner=""
-  fi
-  ssh ${HNAME} bash -s -- "$(printf '%q' "[${app_name}@${HNAME}]")" "$(printf '%q' "$base")" "\"$owner\"" $dirs <<'EOF'
-label=$1 ; base=$2 ; owner=$3 ; shift 3
-for d in "$@" ; do
-  [ -e "$d" ] && continue
-  # first missing dir below $base gets chowned recursively (only newly created, empty dirs)
-  first="$d"
-  if [ "$d" != "$base" ] ; then
-    while [ "$(dirname "$first")" != "$base" ] && [ ! -e "$(dirname "$first")" ] ; do
-      first=$(dirname "$first")
-    done
-  fi
-  mkdir -p "$d" || exit 1
-  if [ -n "$owner" ] ; then
-    chown -R "$owner" "$first" || exit 1
-    echo " 📁 $label created <$d> owner <$owner>"
-  else
-    echo " 📁 $label created <$d>"
-  fi
-done
-EOF
-  if [ "$?" != "0" ] ; then
-    echo " ❌ [${app_name}@${HNAME}] creating volume dirs below <$base> failed"
-    return 1
-  fi
-  return 0
+  _dc_app_ensure_dirs "$( dc-yq '(( .apps.* | select(.app_dir == "'$app_dir'" ) | path ) [-1] )' ${MDE_DC_YAML} )" "${HNAME}"
 }
 
 # true if <app_dir>/data is an sshfs mount (also a stale one, which mountpoint(1) may not detect)

@@ -228,7 +228,7 @@ Set the root paths (`MDE_DC_VOL`, `MDE_DC_VOL_Apps|Data|Cache|Logs|Backup`) and 
 
 How `dc` uses the volumes:
 
-* **`dc data mount [subdir]`** (or `dc app <app> data mount`) sets up the app directories on the node. It creates the missing `/Volumes/Apps/<app>/cfg` and `/var`, plus every bind source below `/Volumes/Apps/<app>` from `docker-compose.yml`. Then it mounts `/Volumes/Apps/<app>` (or a sub-directory) to `./data` via sshfs; `dc data umount` removes the mount. If `login_user` is a numeric `uid[:gid]`, the new directories are chowned to it. Existing directories are never touched.
+* **`dc data mount [subdir]`** (or `dc app <app> data mount`) sets up the app directories on the node. It creates the missing `/Volumes/Apps/<app>/cfg` and `/var`, plus every bind source below `/Volumes/{Apps,Data,Cache,Logs}/<app>` from `docker-compose.yml` (`<app>` or the original `COMPOSE_PROJECT_NAME`). Then it mounts `/Volumes/Apps/<app>` (or a sub-directory) to `./data` via sshfs; `dc data umount` removes the mount. If `login_user` is a numeric `uid[:gid]`, the new directories are chowned to it: the first missing directory below `/Volumes/<area>/<app>`, or `/Volumes/<area>/<app>` itself if it is the bind source (e.g. `${DC_VOL_data}`). Existing directories are never touched, bind sources outside this layout are not created (Docker creates them as root), and `ignore_volume_check: true` turns it off. Since 1.45.1; until 1.45.0 only below `/Volumes/Apps/<app>`, so Docker created missing `Data|Cache|Logs` sources as root.
 * **`dc up` / `dc rmup`** and **`dc data push`** create missing directories in the same way as `dc data mount` (the same function), but do not mount anything.
 * **`dc config check`** checks every active home node of each app. It reports ❌ if a bind source below `Apps|Data|Cache|Logs/<app>` is missing on the node. It reports 💡 for a bind source outside this layout; sources below `/etc`, `/var` and `/lib` are not reported.
 * **`ignore_volume_check: true`** in `dc-app.yml` turns off both the check and the automatic directory creation (`dc data mount` then only mounts). Set it for apps that do not follow this layout.
@@ -246,7 +246,7 @@ app:
   overrule_compose_name:      # if COMPOSE_PROJECT_NAME in .env cannot be used
   ignore_volume_check: false
   main_service: <service>     # target of dc login / cmd / supervisor / ovw
-  login_user:                 # optional user for dc login (rootless containers); numeric uid[:gid] = owner of new /Volumes/Apps/<app> dirs (see App volumes)
+  login_user:                 # optional user for dc login (rootless containers); numeric uid[:gid] = owner of new /Volumes/{Apps,Data,Cache,Logs}/<app> dirs (see App volumes)
   run_level: 5                # start order, lower = earlier (e.g. traefik: 4)
   backup: none                # none | pause: pause for a short final sync in dc backup (see Backups)
   group:
@@ -804,6 +804,7 @@ Until 1.43 the logs were in `~/dc/logs/<name>/` (trace: `~/dc/logs/<name>/trace.
 * [examples/backup-remote-luks.md](./examples/backup-remote-luks.md) – prepares a LUKS encrypted disk on a remote node for `dc backup remote`, or another volume for a further backup host on the same disk (step by step, copy and paste).
 * `testing/` – the same as plain scripts for KVM and Hetzner Cloud.
 * `testing/image_funcs.test.sh` – unit tests for the image name/tag split (`funcs/image_funcs`), run with `bash testing/image_funcs.test.sh` (no dc installation needed).
+* `testing/app_ensure_dirs.test.sh` – tests for creating the volume dirs of an app (`dc up|rmup`, `dc data mount|push`; `_dc_app_ensure_dirs` in `funcs/app_funcs`), run with `bash testing/app_ensure_dirs.test.sh` (fake ssh and chown, no dc installation needed).
 
 `dc-md-exec` runs the code blocks of such Markdown files section by section:
 

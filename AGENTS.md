@@ -40,7 +40,7 @@ Choose the options with these rules (full list: `dc app <app> new --help`):
 * Image: always with a fixed tag, never `latest`.
 * Web UI behind traefik: `--traefik=<fqdn>:<ctr-port>`, no `--port`. Network and certresolver come from `traefik:` in the node's `node.yml`; if they are wrong there, tell the user instead of editing the labels. Only publish a port (`--port=<host>:<ctr>`) if the service must be reached directly; `check --pre` tells you if it is taken.
 * Persistent data: `--vol=cfg:<ctr-path>` for configuration, `--vol=var[/<sub>]:<ctr-path>` for state/databases, `data`/`cache`/`logs` only if needed. Never use other host paths.
-* Rootless image: `--login-user=<uid>:<gid>` (becomes the owner of new volume dirs).
+* Rootless image: `--login-user=<uid>:<gid>` (becomes the owner of new volume dirs below `/Volumes/{Apps,Data,Cache,Logs}/<app>`).
 * Database or mail inside: `--backup=pause`.
 * Settings: `--env=KEY=VALUE` (repeatable), but never for passwords, tokens or keys.
 * Secrets: `--secret=KEY` (generates a random password). Only if the user gives a fixed value: `--secret=KEY=-` and pass the value on stdin (`printf '%s\n' "$value" | dc app <app> new … --secret=KEY=-`); `--secret=KEY=VALUE` is refused. The value goes into `.env` (chmod 600), the compose file only gets `${KEY}`. Never print secret values in your messages; say they are in `.env`.
