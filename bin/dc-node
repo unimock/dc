@@ -341,8 +341,10 @@ EOF
   ####################################################################################################################
   if [ "$CMD" = "reboot"   ] ; then
     # reboot detached, then close the control master ourselves - otherwise it
-    # stays bound to the dying connection and new clients hang on its socket
-    ssh $HOST "nohup sh -c 'sleep 1; init 6' >/dev/null 2>&1 &"
+    # stays bound to the dying connection and new clients hang on its socket.
+    # systemctl reboot: "init 6" fails on systemd >= 258 (Ubuntu 26.04, telinit/runlevels removed);
+    # init 6 stays as fallback for nodes without systemd
+    ssh $HOST "nohup sh -c 'sleep 1; systemctl reboot || init 6' >/dev/null 2>&1 &"
     ssh -O exit $HOST >/dev/null 2>&1
     if [ "$1" != "" ] ; then
       sleep 3

@@ -420,7 +420,7 @@ dc node <node> list|check [details] # apps on the node
 dc node <node> up|rm|rmup|start|stop|pause|unpause|ps|pull    # all apps on the node
 dc node <node> nrc [-a <app>]       # number of running containers
 dc node <node> update               # apt upgrade of docker-ce
-dc node <node> upgrade|upgrade-reboot|reboot
+dc node <node> upgrade|upgrade-reboot|reboot  # reboot: systemctl reboot (fallback init 6)
 dc node <node> prune
 dc node <node> large_files <size> | dir_entries <count>
 dc node <node> image [config] [-v]  # list/backup/restore node images
